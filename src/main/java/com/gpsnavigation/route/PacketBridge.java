@@ -64,7 +64,7 @@ public final class PacketBridge {
     private void init() {
         try {
             Class<?> entityTypeCls = Class.forName("net.minecraft.world.entity.EntityType");
-            shulkerBulletType = entityTypeCls.getField("SHULKER_BULLET").get(null);
+            shulkerBulletType = entityType(entityTypeCls, "SHULKER_BULLET");
             Class<?> vec3Cls = Class.forName("net.minecraft.world.phys.Vec3");
             vec3Zero = vec3Cls.getField("ZERO").get(null);
 
@@ -106,6 +106,17 @@ public final class PacketBridge {
             failure = t.getClass().getSimpleName() + ": " + t.getMessage();
             logger.warning("Пакетные указатели недоступны (" + failure + ") — будет использован запасной режим с сущностями.");
         }
+    }
+
+    /** Константа типа сущности: в 26.3 они лежат в отдельном классе EntityTypes, в 1.21.x — в самом EntityType. */
+    private static Object entityType(Class<?> entityTypeCls, String name) throws ReflectiveOperationException {
+        Class<?> holder;
+        try {
+            holder = Class.forName("net.minecraft.world.entity.EntityTypes");
+        } catch (ClassNotFoundException e) {
+            holder = entityTypeCls;
+        }
+        return holder.getField(name).get(null);
     }
 
     private static Object staticField(Class<?> owner, String name) throws ReflectiveOperationException {

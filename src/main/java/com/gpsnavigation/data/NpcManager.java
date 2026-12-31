@@ -1,6 +1,7 @@
 package com.gpsnavigation.data;
 
 import com.gpsnavigation.model.GpsNpc;
+import com.gpsnavigation.util.RichText;
 import org.bukkit.Material;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -8,6 +9,7 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -43,6 +45,34 @@ public final class NpcManager extends DataStore {
         return list;
     }
 
+    /** Порядок показа в меню: по карте, затем заданное место, затем NPC без места по видимому имени (без тегов). */
+    public static final Comparator<GpsNpc> MENU_ORDER = Comparator.comparing((GpsNpc n) -> n.mapId())
+            .thenComparingInt(n -> n.order() == 0 ? Integer.MAX_VALUE : n.order())
+            .thenComparing(n -> RichText.plain(n.displayName()).toLowerCase(Locale.ROOT))
+            .thenComparing(GpsNpc::id);
+
+    /** NPC карты в том порядке, в котором их видит игрок. */
+    public List<GpsNpc> menuList(String mapId) {
+        List<GpsNpc> list = ofMap(mapId);
+        list.sort(MENU_ORDER);
+        return list;
+    }
+
+    /**
+     * Ставит NPC на место position (с 1) в списке его карты, остальные сдвигаются. Номера получают все NPC карты:
+     * тогда результат — ровно то, что было на экране, с одной перестановкой. Возвращает фактическое место
+     * (номер больше числа NPC — последнее).
+     */
+    public int place(GpsNpc npc, int position) {
+        List<GpsNpc> list = menuList(npc.mapId());
+        list.remove(npc);
+        int index = Math.max(0, Math.min(position - 1, list.size()));
+        list.add(index, npc);
+        for (int i = 0; i < list.size(); i++) list.get(i).order(i + 1);
+        markDirty();
+        return index + 1;
+    }
+
     public List<GpsNpc> linkedTo(UUID marker) {
         List<GpsNpc> list = new ArrayList<>();
         for (GpsNpc n : npcs.values()) {
@@ -74,6 +104,8 @@ public final class NpcManager extends DataStore {
                     s.getString("world", "world"), s.getDouble("x"), s.getDouble("y"), s.getDouble("z"),
                     s.getString("name", key));
             npc.description(s.getStringList("description"));
+            npc.order(s.getInt("order", 0));
+            npc.highlight(s.getBoolean("highlight", false));
             Material icon = Material.matchMaterial(s.getString("icon", "PLAYER_HEAD"));
             if (icon != null && icon.isItem()) npc.icon(icon);
             String linked = s.getString("linkedMarker");
@@ -102,6 +134,8 @@ public final class NpcManager extends DataStore {
             s.set("name", n.displayName());
             s.set("description", n.description());
             s.set("icon", n.icon().name());
+            if (n.order() > 0) s.set("order", n.order());
+            if (n.highlight()) s.set("highlight", true);
             s.set("map", n.mapId());
             s.set("world", n.world());
             s.set("x", n.x());

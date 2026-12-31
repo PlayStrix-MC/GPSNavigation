@@ -1,7 +1,5 @@
 package com.gpsnavigation.path;
 
-import com.gpsnavigation.data.RoadNetwork;
-import com.gpsnavigation.data.ZoneManager;
 import com.gpsnavigation.model.DeadZone;
 import com.gpsnavigation.model.RoadMarker;
 
@@ -15,7 +13,6 @@ import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.ToDoubleFunction;
 
 /**
  * Единый A* от игрока до NPC.
@@ -36,6 +33,13 @@ import java.util.function.ToDoubleFunction;
  * (без стен и обрывов), а выход на маркер — если дошли до его высоты.
  * Сойти с дороги обратно на бездорожье нельзя. Так A* одним поиском выбирает сторону обхода зоны,
  * точку входа на дорогу и путь по дороге — с наименьшей общей стоимостью.
+ * <p>
+ * Работает только со снимками ({@link RoadGraph}, неизменяемые {@link DeadZone}), поэтому {@link #find}
+ * можно вызывать вне основного потока. Конструктор дешёвый и вызывается в основном потоке: после него
+ * известны {@link #entries()} — маркеры, на которые можно выйти.
+ * <p>
+ * Основной способ — {@link #roads} + поиск прохода по блокам ({@code WalkFinder}); {@link #find} с прямыми участками
+ * нужен, когда рядом незагруженные чанки или дорога дальше радиуса поиска по блокам.
  */
 public final class RoutePlanner {
 
@@ -59,48 +63,49 @@ public final class RoutePlanner {
         }
     }
 
-    private final RoadNetwork network;
-    private final ZoneManager zoneManager;
-    private final String mapId;
+    private final RoadGraph graph;
     private final String world;
+    /** Все зоны карты: маркеры и связи внутри них запрещены всегда. */
+    private final List<DeadZone> allZones;
+    /** Зоны для обхода по бездорожью (пусто, если игрок уже внутри зоны). */
     private final List<DeadZone> zones;
     private final double sx;
     private final double sy;
     private final double sz;
     private final double penalty;
-    private final ToDoubleFunction<RoadMarker> directExtra;
-    private final Walker walker;
     private final double startY;
     private final List<double[]> contour = new ArrayList<>();
     private final List<RoadMarker> entries = new ArrayList<>();
 
-    /**
-     * @param directExtra множитель для прямого выхода от игрока к маркеру (например, 1.5, если маркер закрыт рельефом)
-     */
-    public RoutePlanner(RoadNetwork network, ZoneManager zones, String mapId, String world,
-                        double sx, double sy, double sz, double startRadius, double offroadPenalty,
-                        ToDoubleFunction<RoadMarker> directExtra, double startY, Walker walker) {
-        this.network = network;
-        this.zoneManager = zones;
-        this.mapId = mapId;
+    public RoutePlanner(RoadGraph graph, List<DeadZone> mapZones, String world,
+                        double sx, double sy, double sz, double startRadius, double offroadPenalty, double startY) {
+        this.graph = graph;
         this.world = world;
+        this.allZones = List.copyOf(mapZones);
         this.sx = sx;
         this.sy = sy;
         this.sz = sz;
         this.penalty = offroadPenalty;
-        this.directExtra = directExtra;
         this.startY = startY;
-        this.walker = walker;
         boolean inside = false;
-        List<DeadZone> all = zones.ofMap(mapId);
-        for (DeadZone z : all) {
+        for (DeadZone z : allZones) {
             if (z.contains(sx, sz)) inside = true;
         }
         // Игрок уже внутри зоны — обход не строим, просто выводим к ближайшей дороге.
-        this.zones = inside ? List.of() : all;
+        this.zones = inside ? List.of() : allZones;
         for (DeadZone z : this.zones) addContour(z);
         if (contour.size() > MAX_CONTOUR_NODES) contour.subList(MAX_CONTOUR_NODES, contour.size()).clear();
-        collectEntries(startRadius, all);
+        collectEntries(startRadius);
+    }
+
+    /** Маркеры, на которые можно выйти с бездорожья (в том числе прямо от игрока). */
+    public List<RoadMarker> entries() {
+        return Collections.unmodifiableList(entries);
+    }
+
+    /** Узлы обхода мёртвых зон: {x, z}. */
+    public List<double[]> contour() {
+        return Collections.unmodifiableList(contour);
     }
 
     // ---------- Подготовка ----------
@@ -135,27 +140,38 @@ public final class RoutePlanner {
     }
 
     /** Маркеры, на которые можно выйти с бездорожья: рядом с игроком, рядом с узлами обхода и ближайшие на карте. */
-    private void collectEntries(double startRadius, List<DeadZone> allZones) {
+    private void collectEntries(double startRadius) {
         Set<RoadMarker> set = new LinkedHashSet<>();
-        for (RoadMarker m : network.nearby(world, sx, sy, sz, startRadius)) {
-            if (m.mapId().equals(mapId) && !blocked(m, allZones)) set.add(m);
+        for (RoadMarker m : graph.nearby(world, sx, sy, sz, startRadius)) {
+            if (!blocked(m)) set.add(m);
         }
         for (double[] c : contour) {
-            for (RoadMarker m : network.nearbyColumn(world, c[0], c[1], startRadius)) {
-                if (m.mapId().equals(mapId) && !blocked(m, allZones)) set.add(m);
+            for (RoadMarker m : graph.nearbyColumn(world, c[0], c[1], startRadius)) {
+                if (!blocked(m)) set.add(m);
             }
         }
         List<RoadMarker> far = new ArrayList<>();
-        for (RoadMarker m : network.ofMap(mapId)) {
-            if (m.world().equals(world) && !blocked(m, allZones)) far.add(m);
+        for (RoadMarker m : graph.all()) {
+            if (m.world().equals(world) && !blocked(m)) far.add(m);
         }
         far.sort(java.util.Comparator.comparingDouble(m -> m.distanceSq(sx, sy, sz)));
         set.addAll(far.subList(0, Math.min(FAR_CANDIDATES, far.size())));
         entries.addAll(set);
     }
 
-    private boolean blocked(RoadMarker m, List<DeadZone> allZones) {
-        return zoneManager.isBlocked(m, allZones);
+    /** Маркер внутри мёртвой зоны карты. */
+    public boolean blocked(RoadMarker m) {
+        for (DeadZone z : allZones) {
+            if (z.contains(m.cx(), m.cz())) return true;
+        }
+        return false;
+    }
+
+    private boolean segmentBlocked(RoadMarker a, RoadMarker b) {
+        for (DeadZone z : allZones) {
+            if (z.intersectsSegment(a.cx(), a.cz(), b.cx(), b.cz())) return true;
+        }
+        return false;
     }
 
     private boolean insideAny(double x, double z) {
@@ -170,6 +186,126 @@ public final class RoutePlanner {
             if (dz.intersectsSegment(ax, az, bx, bz)) return false;
         }
         return true;
+    }
+
+    /** Нельзя ходить по бездорожью: точка в мёртвой зоне (если игрок сам не стоит внутри зоны). */
+    public boolean offroadForbidden(double x, double z) {
+        return insideAny(x, z);
+    }
+
+    // ---------- Дороги до цели ----------
+
+    /** Кратчайшие пути по дорогам до цели сразу от всех маркеров, связанных с ней. */
+    public static final class Roads {
+        private final Map<RoadMarker, Double> distance = new HashMap<>();
+        private final Map<RoadMarker, RoadMarker> next = new HashMap<>();
+
+        public boolean reaches(RoadMarker m) {
+            return distance.containsKey(m);
+        }
+
+        /** Маркеры от m до цели включительно. */
+        public List<RoadMarker> from(RoadMarker m) {
+            List<RoadMarker> out = new ArrayList<>();
+            for (RoadMarker c = m; c != null; c = next.get(c)) out.add(c);
+            return out;
+        }
+    }
+
+    /** Связи двусторонние, поэтому поиск идёт от цели: одного прохода хватает на все возможные выходы на дорогу. */
+    public Roads roads(RoadMarker goal) {
+        Roads r = new Roads();
+        if (goal == null || !goal.mapId().equals(graph.mapId()) || blocked(goal)) return r;
+        record Item(RoadMarker marker, double cost) {}
+        PriorityQueue<Item> open = new PriorityQueue<>((a, b) -> Double.compare(a.cost, b.cost));
+        r.distance.put(goal, 0.0);
+        open.add(new Item(goal, 0));
+        while (!open.isEmpty()) {
+            Item it = open.poll();
+            if (it.cost > r.distance.get(it.marker)) continue;
+            for (UUID id : it.marker.neighbors()) {
+                RoadMarker m = graph.get(id);
+                if (m == null) continue;
+                double c = it.cost + it.marker.distance(m);
+                if (c >= r.distance.getOrDefault(m, Double.POSITIVE_INFINITY)) continue;
+                if (blocked(m) || segmentBlocked(it.marker, m)) continue;
+                r.distance.put(m, c);
+                r.next.put(m, it.marker);
+                open.add(new Item(m, c));
+            }
+        }
+        return r;
+    }
+
+    /** Разрыв дороги: две метки, между которыми не хватает связи (from — со стороны игрока). */
+    public record Gap(RoadMarker from, RoadMarker to) {}
+
+    /**
+     * Где разорвана дорога от игрока до цели — по порядку от игрока. Ищется путь, которому не хватает самых коротких
+     * связей: езда по дороге почти бесплатна, прыжок между метками стоит квадрат расстояния.
+     * Перебирает все пары меток, поэтому вызывается только когда маршрута нет, и вне основного потока.
+     */
+    public List<Gap> gaps(RoadMarker goal) {
+        List<RoadMarker> all = new ArrayList<>();
+        for (RoadMarker m : graph.all()) if (m.world().equals(world) && !blocked(m)) all.add(m);
+        int n = all.size(), at = all.indexOf(goal);
+        if (at < 0) return List.of();
+        double[] cost = new double[n];
+        int[] next = new int[n];
+        boolean[] done = new boolean[n];
+        java.util.Arrays.fill(cost, Double.POSITIVE_INFINITY);
+        java.util.Arrays.fill(next, -1);
+        cost[at] = 0;
+        for (int step = 0; step < n; step++) {
+            int cur = -1;
+            for (int i = 0; i < n; i++) if (!done[i] && (cur < 0 || cost[i] < cost[cur])) cur = i;
+            done[cur] = true;
+            RoadMarker c = all.get(cur);
+            for (int i = 0; i < n; i++) {
+                if (done[i]) continue;
+                double d = c.distance(all.get(i));
+                double total = cost[cur] + (linked(c, all.get(i)) ? d * 0.001 : d * d);
+                if (total < cost[i]) {
+                    cost[i] = total;
+                    next[i] = cur;
+                }
+            }
+        }
+        int best = -1;
+        double bestCost = Double.POSITIVE_INFINITY;
+        for (int i = 0; i < n; i++) {
+            double c = cost[i] + all.get(i).distanceSq(sx, sy, sz);
+            if (c < bestCost) {
+                bestCost = c;
+                best = i;
+            }
+        }
+        List<Gap> out = new ArrayList<>();
+        for (int i = best; next[i] >= 0; i = next[i]) {
+            RoadMarker a = all.get(i), b = all.get(next[i]);
+            if (!linked(a, b)) out.add(new Gap(a, b));
+        }
+        return out;
+    }
+
+    private boolean linked(RoadMarker a, RoadMarker b) {
+        return a.neighbors().contains(b.uuid()) && !segmentBlocked(a, b);
+    }
+
+    /** Лучший выход на дорогу: путь пешком (со штрафом бездорожья) плюс дорога до цели; null — выходов нет. */
+    public RoadMarker bestEntry(Roads roads, Map<RoadMarker, Double> walkCosts) {
+        RoadMarker best = null;
+        double bestCost = Double.POSITIVE_INFINITY;
+        for (Map.Entry<RoadMarker, Double> e : walkCosts.entrySet()) {
+            Double road = roads.distance.get(e.getKey());
+            if (road == null) continue;
+            double c = e.getValue() * penalty + road;
+            if (c < bestCost) {
+                bestCost = c;
+                best = e.getKey();
+            }
+        }
+        return best;
     }
 
     // ---------- A* ----------
@@ -192,10 +328,13 @@ public final class RoutePlanner {
         }
     }
 
-    public Result find(RoadMarker goal) {
-        if (goal == null || !goal.mapId().equals(mapId)) return null;
-        List<DeadZone> allZones = zoneManager.ofMap(mapId);
-        if (zoneManager.isBlocked(goal, allZones)) return null;
+    /**
+     * @param goal        маркер цели из этого же снимка ({@link RoadGraph#get})
+     * @param walker      проверка проходимости по рельефу или null — без проверки
+     */
+    public Result find(RoadMarker goal, Walker walker) {
+        if (goal == null || !goal.mapId().equals(graph.mapId())) return null;
+        if (blocked(goal)) return null;
 
         Map<String, Double> g = new HashMap<>();
         Map<String, String> parent = new HashMap<>();
@@ -231,7 +370,7 @@ public final class RoutePlanner {
                     nodeY.put(k, ey);
                     g.put(k, ng);
                     parent.put(k, node.key);
-                    open.add(new Node(k, ng + h(c[0], fromY, c[1], goal)));
+                    open.add(new Node(k, ng + h(c[0], ey, c[1], goal)));
                 }
                 // Бездорожье → выход на дорогу
                 for (RoadMarker m : entries) {
@@ -239,8 +378,7 @@ public final class RoutePlanner {
                     if (closed.contains(k)) continue;
                     double dx = m.cx() - from[0], dz = m.cz() - from[1], dy = m.y() - fromY;
                     double d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-                    double extra = isStart ? directExtra.applyAsDouble(m) : 1.0;
-                    double ng = base + d * penalty * extra;
+                    double ng = base + d * penalty;
                     if (ng >= g.getOrDefault(k, Double.POSITIVE_INFINITY)) continue;
                     if (!clear(from[0], from[1], m.cx(), m.cz())) continue;
                     if (walker != null) {
@@ -254,15 +392,15 @@ public final class RoutePlanner {
                 continue;
             }
 
-            RoadMarker current = network.get(UUID.fromString(node.key));
+            RoadMarker current = graph.get(UUID.fromString(node.key));
             if (current == null) continue;
             if (current == goal) return build(node.key, parent);
             for (UUID nid : current.neighbors()) {
                 String k = nid.toString();
                 if (closed.contains(k)) continue;
-                RoadMarker next = network.get(nid);
-                if (next == null || !next.mapId().equals(mapId)) continue;
-                if (zoneManager.isBlocked(next, allZones) || zoneManager.segmentBlocked(current, next, allZones)) continue;
+                RoadMarker next = graph.get(nid);
+                if (next == null) continue; // маркер другой карты или удалён
+                if (blocked(next) || segmentBlocked(current, next)) continue;
                 double ng = base + current.distance(next);
                 if (ng < g.getOrDefault(k, Double.POSITIVE_INFINITY)) {
                     g.put(k, ng);
@@ -288,7 +426,7 @@ public final class RoutePlanner {
         for (String k : keys) {
             if (k.equals("S")) continue;
             if (k.charAt(0) == 'C') offroad.add(contour.get(Integer.parseInt(k.substring(1))));
-            else markers.add(network.get(UUID.fromString(k)));
+            else markers.add(graph.get(UUID.fromString(k)));
         }
         return new Result(offroad, markers);
     }

@@ -153,8 +153,26 @@ public final class VisualFactory {
         return label;
     }
 
+    /**
+     * Удаляет сущность, даже если она сейчас «недействительна»: в чанке, который выгружается, isValid() = false,
+     * но сущность ещё в памяти и вернётся вместе с чанком. Пропустить её здесь — оставить висеть навсегда.
+     */
     public void remove(Entity e) {
-        if (e != null && e.isValid()) e.remove();
+        if (e != null && !e.isDead()) e.remove();
+    }
+
+    /** Удаляет подписи, о которых плагин больше не помнит (tracked — UUID действующих подписей). */
+    public int removeLostLabels(java.util.Set<java.util.UUID> tracked) {
+        int removed = 0;
+        for (World w : Bukkit.getWorlds()) {
+            for (TextDisplay t : w.getEntitiesByClass(TextDisplay.class)) {
+                if (isVisual(t) && !tracked.contains(t.getUniqueId())) {
+                    t.remove();
+                    removed++;
+                }
+            }
+        }
+        return removed;
     }
 
     /** Удаляет возможные остатки визуальных сущностей во всех загруженных мирах. */

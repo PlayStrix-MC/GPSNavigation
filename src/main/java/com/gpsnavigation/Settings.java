@@ -50,6 +50,17 @@ public final class Settings {
     public final double screenHeight;
     public final long clickDebounceMs;
     public final int autosaveSeconds;
+    /** Регионы WorldGuard с флагом gps-signal deny: сообщения игроку (MiniMessage). */
+    public final String signalNone;
+    /** Дальше этого расстояния от ближайшей метки карты GPS не работает (0 — без ограничения). */
+    public final double maxOffroadDistance;
+    public final String signalTooFar;
+    /** Из места, где стоит игрок, нет прохода ни к одной дороге. */
+    public final String signalNoExit;
+    public final String signalNoExitBar;
+    public final String signalLost;
+    public final String signalRestored;
+    public final String signalActionBar;
 
     public Settings(ConfigurationSection c) {
         prefix = c.getString("messages.prefix", "<dark_green>[<green>GPS</green>]</dark_green> ");
@@ -102,5 +113,17 @@ public final class Settings {
         screenHeight = c.getDouble("gui.screenHeight", 0.1);
         clickDebounceMs = Math.max(0, c.getLong("gui.clickDebounceMs", 250));
         autosaveSeconds = Math.max(5, c.getInt("storage.autosaveSeconds", 60));
+        signalNone = c.getString("signal.noSignal",
+                "<red>Плохой сигнал GPS: нет связи со спутниками.</red> <gray>Выйдите на открытое место и попробуйте снова.");
+        maxOffroadDistance = Math.max(0, c.getDouble("route.maxOffroadDistance", 64.0));
+        signalTooFar = c.getString("signal.tooFar",
+                "<red>Плохая связь GPS: поблизости нет спутников.</red> <gray>Вернитесь к дорогам или телепортируйтесь на спавн.");
+        signalNoExit = c.getString("signal.noExit",
+                "<red>GPS не нашёл выхода к дороге.</red> <gray>Выйдите из помещения и попробуйте снова.");
+        signalNoExitBar = c.getString("signal.noExitBar", "<red>GPS</red> <gray>|</gray> <red>нет выхода к дороге…");
+        signalLost = c.getString("signal.lost",
+                "<red>Сигнал GPS потерян: нет связи со спутниками.</red> <gray>Маршрут продолжится, когда сигнал вернётся.");
+        signalRestored = c.getString("signal.restored", "<green>Сигнал GPS восстановлен — маршрут перестраивается.");
+        signalActionBar = c.getString("signal.actionBar", "<red>GPS</red> <gray>|</gray> <red>нет сигнала…");
     }
 }

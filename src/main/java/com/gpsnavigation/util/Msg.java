@@ -37,6 +37,15 @@ public final class Msg {
         return text == null ? "" : MM.escapeTags(text);
     }
 
+    /**
+     * Имя NPC с тегами MiniMessage (градиенты, цвета) для вставки в сообщение. Имя разбирается и собирается заново:
+     * незакрытые и лишние закрывающие теги, а также {@code <reset>} не портят текст вокруг него.
+     * Вставлять внутрь тега, который потом закрывается ({@code <white>имя</white>}), — он закроет и теги имени.
+     */
+    public static String name(String text) {
+        return text == null ? "" : PARSER.serialize(PARSER.deserialize(text));
+    }
+
     public static void send(CommandSender to, String text) {
         to.sendMessage(PARSER.deserialize(prefix + text));
     }

@@ -1,10 +1,12 @@
 package com.gpsnavigation.command;
 
 import com.gpsnavigation.GPSNavigation;
+import com.gpsnavigation.data.NpcManager;
 import com.gpsnavigation.model.GpsNpc;
 import com.gpsnavigation.model.RoadMarker;
 import com.gpsnavigation.model.TerrainMap;
 import com.gpsnavigation.util.Msg;
+import com.gpsnavigation.util.RichText;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.command.Command;
@@ -53,10 +55,14 @@ public final class NpcCommand extends BaseCommand {
                 }
                 Location l = p.getLocation();
                 String name = args.length >= 4 ? join(args, 3) : args[1];
+                if (RichText.plain(name).isBlank()) {
+                    Msg.send(p, "<red>В названии только теги — добавьте текст.");
+                    return true;
+                }
                 GpsNpc npc = plugin.npcs().create(args[1], map.id(), l.getWorld().getName(), l.getX(), l.getY(), l.getZ(), name);
                 RoadMarker m = plugin.roads().relinkNpc(npc);
                 plugin.requestSave();
-                Msg.send(p, "<green>NPC <white>" + Msg.esc(name) + "</white> создан на карте " + Msg.esc(map.id()) + ". "
+                Msg.send(p, "<green>NPC <white>" + Msg.name(name) + "</white> создан на карте " + Msg.esc(map.id()) + ". "
                         + (m == null ? "<red>Рядом нет маркера (радиус " + Msg.fmt(plugin.settings().npcLinkRadius)
                         + ") — NPC не привязан, GPS к нему не построит маршрут."
                         : "<gray>Привязан к маркеру <white>" + m.shortId()));
@@ -66,12 +72,19 @@ public final class NpcCommand extends BaseCommand {
                 String mapId = args.length >= 2 ? args[1] : null;
                 StringBuilder sb = new StringBuilder("<green>NPC:");
                 int count = 0;
-                for (GpsNpc n : plugin.npcs().all()) {
+                List<GpsNpc> sorted = new ArrayList<>(plugin.npcs().all());
+                sorted.sort(NpcManager.MENU_ORDER);
+                String lastMap = null;
+                int place = 0;
+                for (GpsNpc n : sorted) {
                     if (mapId != null && !n.mapId().equalsIgnoreCase(mapId)) continue;
                     count++;
+                    // Место в меню считается внутри каждой карты — тот же номер принимает listorder.
+                    place = n.mapId().equals(lastMap) ? place + 1 : 1;
+                    lastMap = n.mapId();
                     RoadMarker m = plugin.network().get(n.linkedMarker());
-                    sb.append("\n<gray>  <white>").append(n.id()).append("</white> «").append(Msg.esc(n.displayName()))
-                            .append("» <dark_gray>[").append(Msg.esc(n.mapId())).append("]</dark_gray> ")
+                    sb.append("\n<gray>  ").append(place).append(". <white>").append(n.id()).append("</white> «<white>").append(Msg.name(n.displayName()))
+                            .append("</white>» <dark_gray>[").append(Msg.esc(n.mapId())).append("]</dark_gray> ")
                             .append(m == null ? "<red>не привязан" : "<gray>→ " + m.shortId());
                 }
                 if (count == 0) sb.append(" <gray>нет");
@@ -81,7 +94,7 @@ public final class NpcCommand extends BaseCommand {
             default:
                 break;
         }
-        if (List.of("remove", "move", "rename", "desc", "icon", "relink", "info", "bind", "unbind").contains(sub)) {
+        if (List.of("remove", "move", "rename", "desc", "icon", "relink", "info", "bind", "unbind", "listorder", "highlight").contains(sub)) {
             if (args.length < 2) {
                 Msg.send(sender, "<gray>Укажите ID NPC.");
                 return true;
@@ -95,6 +108,7 @@ public final class NpcCommand extends BaseCommand {
                 case "remove":
                     plugin.npcs().remove(npc);
                     plugin.routes().onNpcRemoved(npc);
+                    plugin.debug().onNpcRemoved(npc.id());
                     plugin.requestSave();
                     Msg.send(sender, "<green>NPC " + Msg.esc(npc.id()) + " удалён, его привязка к дороге снята.");
                     return true;
@@ -119,7 +133,12 @@ public final class NpcCommand extends BaseCommand {
                         Msg.send(sender, "<gray>Использование: <white>/gpsnpc rename <id> <название>");
                         return true;
                     }
-                    npc.displayName(join(args, 2));
+                    String newName = join(args, 2);
+                    if (RichText.plain(newName).isBlank()) {
+                        Msg.send(sender, "<red>В названии только теги — добавьте текст.");
+                        return true;
+                    }
+                    npc.displayName(newName);
                     break;
                 case "desc": {
                     if (args.length < 3) {
@@ -159,6 +178,45 @@ public final class NpcCommand extends BaseCommand {
                 case "unbind":
                     npc.entityUuid(null);
                     break;
+                case "highlight": {
+                    String mode = args.length >= 3 ? args[2].toLowerCase(Locale.ROOT) : "";
+                    if (!List.of("", "on", "off").contains(mode)) {
+                        Msg.send(sender, "<gray>Использование: <white>" + Msg.esc("/gpsnpc highlight <id> [on|off]"));
+                        return true;
+                    }
+                    npc.highlight(mode.isEmpty() ? !npc.highlight() : mode.equals("on"));
+                    plugin.npcs().markDirty();
+                    plugin.requestSave();
+                    Msg.send(sender, "<green>NPC <white>" + Msg.name(npc.displayName()) + "</white> "
+                            + (npc.highlight() ? "выделен: в меню DisplayLib — широкая плашка по центру." : "больше не выделен."));
+                    return true;
+                }
+                case "listorder": {
+                    if (args.length == 3 && args[2].equalsIgnoreCase("clear")) {
+                        npc.order(0);
+                        plugin.npcs().markDirty();
+                        plugin.requestSave();
+                        Msg.send(sender, "<green>Место NPC <white>" + Msg.esc(npc.id()) + "</white> сброшено: он идёт после пронумерованных.");
+                        return true;
+                    }
+                    int position;
+                    try {
+                        position = args.length == 3 ? Integer.parseInt(args[2]) : 0;
+                    } catch (NumberFormatException e) {
+                        position = 0;
+                    }
+                    if (position < 1) {
+                        // Угловые скобки аргументов экранируются: иначе MiniMessage может принять их за теги.
+                        Msg.send(sender, "<gray>Использование: <white>" + Msg.esc("/gpsnpc listorder <id> <номер|clear>")
+                                + "</white> <dark_gray>(номер — с 1, текущие места: /gpsnpc list)");
+                        return true;
+                    }
+                    int placed = plugin.npcs().place(npc, position);
+                    plugin.requestSave();
+                    Msg.send(sender, "<green>NPC <white>" + Msg.name(npc.displayName()) + "</white> теперь на месте <white>"
+                            + placed + "</white> из " + plugin.npcs().ofMap(npc.mapId()).size() + " на карте " + Msg.esc(npc.mapId()) + ".");
+                    return true;
+                }
                 case "relink": {
                     RoadMarker m = plugin.roads().relinkNpc(npc);
                     plugin.roads().changed(npc.mapId());
@@ -168,7 +226,7 @@ public final class NpcCommand extends BaseCommand {
                 }
                 default: {
                     RoadMarker m = plugin.network().get(npc.linkedMarker());
-                    Msg.send(sender, "<green>NPC <white><bold>" + Msg.esc(npc.id()) + "</bold></white> «" + Msg.esc(npc.displayName()) + "»"
+                    Msg.send(sender, "<green>NPC <white><bold>" + Msg.esc(npc.id()) + "</bold></white> «<white>" + Msg.name(npc.displayName()) + "</white>»"
                             + "\n<gray>  Карта: <white>" + Msg.esc(npc.mapId()) + "</white>, мир <white>" + Msg.esc(npc.world())
                             + "\n<gray>  Координаты: <white>" + npc.coords()
                             + "\n<gray>  Маркер: " + (m == null ? "<red>не привязан" : "<white>" + m.shortId())
@@ -186,7 +244,9 @@ public final class NpcCommand extends BaseCommand {
                 + "\n<gray>/gpsnpc remove|move|relink|info <id>"
                 + "\n<gray>/gpsnpc rename <id> <название>, /gpsnpc desc <id> <текст|clear>, /gpsnpc icon <id> <предмет>"
                 + "\n<gray>/gpsnpc bind <id></gray> <dark_gray>—</dark_gray> <white>привязать сущность, на которую смотрите (для свечения); <gray>/gpsnpc unbind <id>"
-                + "\n<gray>/gpsnpc list [карта]");
+                + "\n<gray>/gpsnpc list [карта]"
+                + "\n<gray>/gpsnpc listorder <id> <номер|clear></gray> <dark_gray>—</dark_gray> <white>место NPC в меню"
+                + "\n<gray>/gpsnpc highlight <id> [on|off]</gray> <dark_gray>—</dark_gray> <white>широкая плашка в меню DisplayLib");
         return true;
     }
 
@@ -194,12 +254,19 @@ public final class NpcCommand extends BaseCommand {
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         if (!sender.hasPermission("gps.admin.npc")) return List.of();
         if (args.length == 1) {
-            return filter(List.of("create", "remove", "move", "rename", "desc", "icon", "relink", "list", "info", "bind", "unbind"), args[0]);
+            return filter(List.of("create", "remove", "move", "rename", "desc", "icon", "relink", "list", "info", "bind", "unbind", "listorder", "highlight"), args[0]);
         }
         String sub = args[0].toLowerCase(Locale.ROOT);
         if (args.length == 2 && sub.equals("list")) return filter(mapIds(), args[1]);
         if (args.length == 3 && sub.equals("create")) return filter(mapIds(), args[2]);
         if (args.length == 2 && !sub.equals("create")) return filter(npcIds(), args[1]);
+        if (args.length == 3 && sub.equals("highlight")) return filter(List.of("on", "off"), args[2]);
+        if (args.length == 3 && sub.equals("listorder")) {
+            GpsNpc npc = plugin.npcs().get(args[1]);
+            List<String> places = new ArrayList<>(List.of("clear"));
+            if (npc != null) for (int i = 1; i <= plugin.npcs().ofMap(npc.mapId()).size(); i++) places.add(String.valueOf(i));
+            return filter(places, args[2]);
+        }
         if (args.length == 3 && sub.equals("icon")) {
             List<String> mats = new ArrayList<>();
             for (Material m : Material.values()) {

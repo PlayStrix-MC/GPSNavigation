@@ -66,7 +66,7 @@ public final class GuiManager {
     public void openNpcs(Player p, String mapId, int page) {
         TerrainMap map = plugin.maps().get(mapId);
         if (map == null) return;
-        List<GpsNpc> npcs = plugin.npcs().ofMap(map.id());
+        List<GpsNpc> npcs = plugin.npcs().menuList(map.id());
         int rows = GpsMenu.rowsFor(npcs.size());
         NpcMenu menu = new NpcMenu(map.id(), map.displayName(), rows, clampPage(page, npcs.size(), rows));
         populateNpcs(p, menu);
@@ -96,7 +96,7 @@ public final class GuiManager {
 
     private void populateNpcs(Player p, NpcMenu menu) {
         menu.frame();
-        List<GpsNpc> npcs = plugin.npcs().ofMap(menu.mapId());
+        List<GpsNpc> npcs = plugin.npcs().menuList(menu.mapId());
         int per = GpsMenu.perPage(menu.rows());
         int from = menu.page() * per;
         for (int i = 0; i < per && from + i < npcs.size(); i++) {
@@ -110,7 +110,7 @@ public final class GuiManager {
             }
             int slot = menu.contentSlot(i);
             menu.getInventory().setItem(slot, GpsMenu.item(npc.icon(),
-                    (active ? "<aqua>" : "<green>") + Msg.esc(npc.displayName()), lore, active));
+                    (active ? "<aqua>" : "<green>") + Msg.name(npc.displayName()), lore, active));
             menu.targets.put(slot, npc.id());
         }
         pageArrows(menu, npcs.size());

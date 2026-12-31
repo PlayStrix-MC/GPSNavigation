@@ -23,6 +23,9 @@ public final class GpsNpc {
     private UUID linkedMarker;
     /** Сущность NPC в мире (для свечения), задаётся /gpsnpc bind. */
     private UUID entityUuid;
+    /** Место в списке меню внутри карты, с 1 (/gpsnpc listorder); 0 — не задано: после пронумерованных, по имени. */
+    private int order;
+    private boolean highlight;
 
     public GpsNpc(String id, String mapId, String world, double x, double y, double z, String displayName) {
         this.id = id;
@@ -49,6 +52,13 @@ public final class GpsNpc {
     public void icon(Material value) { this.icon = value; }
     public UUID linkedMarker() { return linkedMarker; }
     public void linkedMarker(UUID value) { this.linkedMarker = value; }
+
+    /** Выделен в меню DisplayLib широкой плашкой (/gpsnpc highlight). */
+    public boolean highlight() { return highlight; }
+    public void highlight(boolean value) { this.highlight = value; }
+
+    public int order() { return order; }
+    public void order(int value) { this.order = Math.max(0, value); }
 
     public UUID entityUuid() { return entityUuid; }
     public void entityUuid(UUID value) { this.entityUuid = value; }

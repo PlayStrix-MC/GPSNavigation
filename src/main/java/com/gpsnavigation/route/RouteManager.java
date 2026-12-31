@@ -2,9 +2,13 @@ package com.gpsnavigation.route;
 
 import com.gpsnavigation.GPSNavigation;
 import com.gpsnavigation.Settings;
+import com.gpsnavigation.core.RoadService;
+import com.gpsnavigation.model.DeadZone;
 import com.gpsnavigation.model.GpsNpc;
 import com.gpsnavigation.model.RoadMarker;
 import com.gpsnavigation.model.TerrainMap;
+import com.gpsnavigation.path.RoadGraph;
+import com.gpsnavigation.path.RoutePlanner;
 import com.gpsnavigation.util.Msg;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -20,6 +24,10 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Управляет активными маршрутами игроков.
@@ -60,19 +68,28 @@ public final class RouteManager {
             Msg.send(player, "<red>Этот NPC находится в другом мире (<white>" + Msg.esc(npc.world()) + "</white>).");
             return false;
         }
+        // Регион WorldGuard с gps-signal deny: «нет связи со спутниками» — маршрут не прокладываем вовсе,
+        // в том числе до ближайшего маркера. Текущий маршрут (если есть) не трогаем.
+        if (!plugin.hasSignal(player)) {
+            Msg.send(player, plugin.settings().signalNone);
+            return false;
+        }
+        // Слишком далеко от дорог: путь по бездорожью через полкарты не прокладываем.
+        if (tooFarFromRoads(player, npc.mapId(), 0)) {
+            Msg.send(player, plugin.settings().signalTooFar);
+            return false;
+        }
         ActiveRoute previous = routes.remove(player.getUniqueId());
         if (previous != null) clearVisuals(previous);
 
         ActiveRoute route = new ActiveRoute(player.getUniqueId(), npc.id(), npc.mapId(), npc.world());
-        String error = compute(player, route);
+        // Сам расчёт идёт в фоне; здесь — только быстрые проверки. Сообщение «построен» придёт по готовности.
+        String error = requestCompute(player, route);
         if (error != null) {
             Msg.send(player, "<red>" + error);
             return false;
         }
         routes.put(player.getUniqueId(), route);
-        Msg.send(player, "<green>Маршрут к <white>" + Msg.esc(npc.displayName()) + "</white> построен: <yellow>"
-                + Math.round(route.totalLength() - route.startOffset) + " м</yellow>. <gray>Следуйте за указателями.");
-        tickRoute(player, route);
         return true;
     }
 
@@ -120,81 +137,294 @@ public final class RouteManager {
     }
 
     // ---------- Расчёт ----------
+    //
+    // Маршрут считается в фоновом потоке, чтобы A* с проверкой рельефа не нагружал основной поток.
+    // В основном потоке остаётся только то, что обязано там быть и стоит дёшево:
+    //  1) снимок графа дорог карты (кэшируется по версии сети) и список зон;
+    //  2) узлы обхода зон и кандидаты выхода на дорогу;
+    //  3) запрос снимков нужных чанков (их снятие растянуто по тикам, см. TerrainCache).
+    // Дальше в фоне: поиск прохода к дороге по блокам, путь по дорогам, прорисовка точек по рельефу. Результат применяется в основном потоке,
+    // если маршрут к этому времени не остановлен и не запущен новый расчёт.
 
-    /** Строит маршрут. Возвращает текст ошибки или null. */
-    private String compute(Player player, ActiveRoute route) {
+    /** Максимум чанков рельефа на один расчёт: ближайшие к игроку; дальше рельеф считается проходимым. */
+    private static final int MAX_CHUNKS = 1024;
+    /** Запас вокруг дорог и зон карты при выборе чанков (обход зон, хвост за спиной игрока). */
+    private static final double CHUNK_MARGIN = 24;
+
+    private final ExecutorService pool = Executors.newFixedThreadPool(2, new ThreadFactory() {
+        private final AtomicInteger n = new AtomicInteger();
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "GPSNavigation-Route-" + n.incrementAndGet());
+            t.setDaemon(true);
+            t.setPriority(Thread.NORM_PRIORITY - 1);
+            return t;
+        }
+    });
+    private final TerrainCache terrain = new TerrainCache(pool);
+    private final Map<String, RoadGraph> graphs = new HashMap<>();
+    private int graphsVersion = -1;
+
+    public TerrainCache terrainCache() {
+        return terrain;
+    }
+
+    /** Снимок графа карты; пересобирается, только если сеть изменилась. */
+    private RoadGraph graph(String mapId) {
+        int v = plugin.network().version();
+        if (v != graphsVersion) {
+            graphs.clear();
+            graphsVersion = v;
+        }
+        return graphs.computeIfAbsent(mapId, id -> RoadGraph.of(id, plugin.network().ofMap(id)));
+    }
+
+    /**
+     * Игрок дальше {@code route.maxOffroadDistance} от всех меток карты (вне мёртвых зон) — «нет спутников поблизости».
+     * Расстояние считается до центра метки в 3D. Поиск идёт по чанкам снимка графа, так что это дёшево и каждый тик.
+     *
+     * @param slack насколько ближе границы нужно подойти (гистерезис для уже потерянного сигнала)
+     */
+    private boolean tooFarFromRoads(Player player, String mapId, double slack) {
+        double max = plugin.settings().maxOffroadDistance;
+        if (max <= 0) return false;
+        double radius = Math.max(1, max - slack);
+        Location loc = player.getLocation();
+        RoadGraph graph = graph(mapId);
+        for (RoadMarker m : graph.nearby(player.getWorld().getName(), loc.getX(), loc.getY(), loc.getZ(), radius)) {
+            if (!plugin.zones().isBlocked(m)) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Результат фонового расчёта: маркеры (копии из снимка) и точки маршрута, либо текст ошибки,
+     * либо noExit — от игрока ногами не выйти ни к одной дороге.
+     */
+    record Computed(List<RoadMarker> markers, List<Vector> points, double tail, String error, boolean noExit,
+                    List<RoutePlanner.Gap> gaps) {
+        static Computed fail(String error) {
+            return new Computed(null, null, 0, error, false, List.of());
+        }
+        static Computed closed() {
+            return new Computed(null, null, 0, null, true, List.of());
+        }
+    }
+
+    /**
+     * Запускает расчёт маршрута. Возвращает текст ошибки, если маршрут нельзя построить сразу (NPC не привязан
+     * к дорогам и т. п.), иначе null — результат придёт позже в {@link #apply}.
+     */
+    private String requestCompute(Player player, ActiveRoute route) {
         GpsNpc npc = plugin.npcs().get(route.npcId);
         if (npc == null) return "NPC больше не существует.";
         RoadMarker goal = plugin.network().get(npc.linkedMarker());
         if (goal == null || plugin.zones().isBlocked(goal)) {
             goal = plugin.roads().relinkNpc(npc);
         }
-        if (goal == null) return "NPC «" + Msg.esc(npc.displayName()) + "» не привязан к дорожной сети — маршрут построить нельзя.";
-        Location loc = player.getLocation();
-        Settings s = plugin.settings();
-        com.gpsnavigation.path.RoutePlanner.Result result = findPath(player, route, goal);
-        if (result == null || result.markers.isEmpty()) {
-            return "Маршрут не найден: дорога к NPC отсутствует или перекрыта мёртвой зоной.";
-        }
-        List<RoadMarker> path = result.markers;
-        World world = player.getWorld();
-        Terrain terrain = new Terrain(world, POINT_BUDGET);
-        double startY = startY(terrain, loc);
+        if (goal == null) return "NPC «<white>" + Msg.name(npc.displayName()) + "</white>» не привязан к дорожной сети — маршрут построить нельзя.";
+        RoadGraph graph = graph(route.mapId);
+        RoadMarker goalCopy = graph.get(goal.uuid());
+        if (goalCopy == null) return "Маршрут не найден: дорога к NPC отсутствует или перекрыта мёртвой зоной.";
 
-        // Опорные точки: игрок → обход мёртвых зон → маркеры → NPC. Между ними маршрут прорисовывается
-        // по земле через каждый блок, чтобы указатели не висели в воздухе и не уходили в холмы и стены.
+        Settings s = plugin.settings();
+        Location loc = player.getLocation();
+        World world = player.getWorld();
+        double startY = startY(new Terrain(world, 64), loc);
+        List<DeadZone> zones = plugin.zones().ofMap(route.mapId);
+        RoutePlanner planner = new RoutePlanner(graph, zones, route.world,
+                loc.getX(), loc.getY() + 0.5, loc.getZ(), s.startSearchRadius, s.offroadPenalty, startY);
+        // Дальше maxOffroadDistance GPS всё равно не работает; запас — на обход домов и холмов.
+        int radius = (int) Math.min(MAX_WALK_RADIUS,
+                Math.max(s.startSearchRadius, s.maxOffroadDistance) + WALK_RADIUS_MARGIN);
+
+        List<Long> chunks = routeChunks(world, graph, zones, loc, npc);
+        Vector feet = loc.toVector();
+        Vector npcPos = new Vector(npc.x(), npc.y(), npc.z());
+        double tailLength = s.pointerSpacing + 1;
+
+        int seq = ++route.calcSeq;
+        route.computing = true;
+        route.needsRecalc = false;
+        route.lastRecalc = System.currentTimeMillis();
+        terrain.request(world, chunks)
+                .thenApplyAsync(blocks -> calculate(planner, goalCopy, radius, blocks, feet, startY, npcPos, tailLength), pool)
+                .whenComplete((res, err) -> runSync(() -> apply(route, seq, res, err)));
+        return null;
+    }
+
+    /** Чанки, по которым может пройти маршрут: прямоугольник дорог и зон карты, игрока и NPC. */
+    private static List<Long> routeChunks(World world, RoadGraph graph, List<DeadZone> zones, Location loc, GpsNpc npc) {
+        double minX = Math.min(loc.getX(), npc.x()), maxX = Math.max(loc.getX(), npc.x());
+        double minZ = Math.min(loc.getZ(), npc.z()), maxZ = Math.max(loc.getZ(), npc.z());
+        double[] b = graph.bounds();
+        if (b != null) {
+            minX = Math.min(minX, b[0]);
+            minZ = Math.min(minZ, b[1]);
+            maxX = Math.max(maxX, b[2]);
+            maxZ = Math.max(maxZ, b[3]);
+        }
+        for (DeadZone z : zones) {
+            double[] zb = z.bounds();
+            minX = Math.min(minX, zb[0]);
+            minZ = Math.min(minZ, zb[1]);
+            maxX = Math.max(maxX, zb[2]);
+            maxZ = Math.max(maxZ, zb[3]);
+        }
+        return TerrainCache.loadedChunks(world, minX - CHUNK_MARGIN, minZ - CHUNK_MARGIN,
+                maxX + CHUNK_MARGIN, maxZ + CHUNK_MARGIN, loc.getX(), loc.getZ(), MAX_CHUNKS);
+    }
+
+    /**
+     * Фоновая часть: выход от игрока на дорогу, путь по дорогам до NPC и прорисовка маршрута по земле.
+     * Мир не трогает — только снимки.
+     */
+    static Computed calculate(RoutePlanner planner, RoadMarker goal, int radius, Terrain.BlockSource blocks,
+                              Vector feet, double startY, Vector npcPos, double tailLength) {
+        RoutePlanner.Roads roads = planner.roads(goal);
+        List<RoadMarker> exits = new ArrayList<>();
+        for (RoadMarker m : planner.entries()) if (roads.reaches(m)) exits.add(m);
+        if (exits.isEmpty()) {
+            return new Computed(null, null, 0, "Маршрут не найден: дорога к NPC отсутствует или перекрыта мёртвой зоной.",
+                    false, planner.gaps(goal));
+        }
+
+        // Проход ищется по блокам, как игрок ходит: через двери, по стремянкам и ступеням, но не сквозь стены.
+        WalkFinder finder = new WalkFinder(blocks, (x, z) -> planner.offroadForbidden(x + 0.5, z + 0.5),
+                radius, MAX_DROP, WALK_CELLS);
+        int[] cell = finder.startCell(feet.getX(), feet.getY(), feet.getZ(), startY);
+        if (cell != null) finder.search(cell, exits, WALK_SLACK);
+        RoadMarker entry = planner.bestEntry(roads, finder.costs());
+
+        Terrain terrain = new Terrain(blocks, POINT_BUDGET);
         List<Vector> pts = new ArrayList<>();
-        Vector cur = new Vector(loc.getX(), startY, loc.getZ());
-        pts.add(cur);
-        for (double[] w : result.offroad) {
-            cur = offroadLeg(terrain, pts, cur, w[0], w[1]);
+        List<RoadMarker> path;
+        if (entry != null) {
+            path = roads.from(entry);
+            pts.add(new Vector(feet.getX(), cell[1], feet.getZ()));
+            for (Vector p : finder.path(entry)) addPoint(pts, p);
+        } else {
+            // Помещение закрыто: поиск обошёл всё, куда можно дойти, и дороги там нет.
+            boolean complete = cell != null && !finder.unloaded() && !finder.limited() && !finder.exhausted();
+            if (complete) return Computed.closed();
+            // Дальше — незагруженные чанки или край радиуса. Идём прямыми участками, но стены всё равно проверяем:
+            // линии сквозь блоки не должно быть никогда.
+            RoutePlanner.Result result = planner.find(goal, new Terrain(blocks, WALK_BUDGET)::walk);
+            if (result == null || result.markers.isEmpty()) return Computed.closed();
+            path = result.markers;
+            Vector cur = new Vector(feet.getX(), startY, feet.getZ());
+            pts.add(cur);
+            for (double[] w : result.offroad) cur = offroadLeg(terrain, pts, cur, w[0], w[1]);
+            offroadLeg(terrain, pts, cur, path.get(0).cx(), path.get(0).cz());
         }
         RoadMarker first = path.get(0);
-        offroadLeg(terrain, pts, cur, first.cx(), first.cz());
         addPoint(pts, new Vector(first.cx(), first.y(), first.cz()));
         for (int i = 1; i < path.size(); i++) {
             RoadMarker m = path.get(i);
             roadLeg(terrain, pts, new Vector(m.cx(), m.y(), m.cz()));
         }
-        roadLeg(terrain, pts, new Vector(npc.x(), npc.y(), npc.z()));
+        roadLeg(terrain, pts, npcPos);
+        double tail = prependTail(terrain, pts, tailLength);
+        return new Computed(List.copyOf(path), pts, tail, null, false, List.of());
+    }
+
+    /** Применяет результат расчёта (основной поток). Устаревшие результаты отбрасываются. */
+    private void apply(ActiveRoute route, int seq, Computed res, Throwable err) {
+        if (routes.get(route.playerId) != route || seq != route.calcSeq) return;
+        route.computing = false;
+        Player player = Bukkit.getPlayer(route.playerId);
+        if (player == null) return;
+        if (err != null || res == null) {
+            plugin.getLogger().log(java.util.logging.Level.WARNING, "Ошибка расчёта маршрута", err);
+            res = Computed.fail("Не удалось построить маршрут.");
+        }
+        if (res.noExit()) {
+            if (!route.ready) {
+                routes.remove(route.playerId);
+                clearVisuals(route);
+                Msg.send(player, plugin.settings().signalNoExit);
+                return;
+            }
+            // Активный маршрут не сбрасываем: игрок мог на минуту закрыться в доме или взлететь.
+            if (!route.noExit) {
+                route.noExit = true;
+                clearVisuals(route);
+                Msg.send(player, plugin.settings().signalNoExit);
+            }
+            return;
+        }
+        if (res.error() != null) {
+            routes.remove(route.playerId);
+            clearVisuals(route);
+            Msg.send(player, "<red>" + res.error() + (route.ready ? " GPS остановлен." : ""));
+            if (player.hasPermission("gps.admin.road")) sendGaps(player, res.gaps());
+            return;
+        }
+        if (!player.getWorld().getName().equals(route.world)) {
+            // Игрок сменил мир, пока шёл расчёт: маршрут пересчитается, когда он вернётся.
+            route.needsRecalc = true;
+            return;
+        }
+        route.noExit = false;
         releasePointers(route);
-        double tail = prependTail(terrain, pts, plugin.settings().pointerSpacing + 1);
-        route.markers = path;
-        route.setPoints(pts);
-        route.startOffset = tail;
-        route.progress = tail;
-        route.lastRecalc = System.currentTimeMillis();
-        route.needsRecalc = false;
+        route.markers = res.markers();
+        route.setPoints(res.points());
+        route.startOffset = res.tail();
+        route.progress = res.tail();
         route.lastPosition = null;
-        return null;
+        if (!route.ready) {
+            route.ready = true;
+            GpsNpc npc = plugin.npcs().get(route.npcId);
+            String name = npc == null ? route.npcId : npc.displayName();
+            Msg.send(player, "<green>Маршрут к <white>" + Msg.name(name) + "</white> построен: <yellow>"
+                    + Math.round(route.totalLength() - route.startOffset) + " м</yellow>. <gray>Следуйте за указателями.");
+        }
+        tickRoute(player, route);
     }
 
-    /**
-     * Единый A* от игрока до NPC: по бездорожью в обход мёртвых зон (через узлы вокруг их контуров)
-     * до входа на дорогу и дальше по дорожной сети. Прямой выход к маркеру, закрытому рельефом, дороже в 1.5 раза.
-     */
-    private com.gpsnavigation.path.RoutePlanner.Result findPath(Player player, ActiveRoute route, RoadMarker goal) {
-        Settings s = plugin.settings();
-        Location loc = player.getLocation();
-        Terrain terrain = new Terrain(player.getWorld(), WALK_BUDGET);
-        double startY = startY(terrain, loc);
-        com.gpsnavigation.path.RoutePlanner.Result result = new com.gpsnavigation.path.RoutePlanner(
-                plugin.network(), plugin.zones(), route.mapId, route.world,
-                loc.getX(), loc.getY() + 0.5, loc.getZ(), s.startSearchRadius, s.offroadPenalty,
-                m -> canSee(player, m) ? 1.0 : 1.5, startY, terrain::walk).find(goal);
-        if (result != null) return result;
-        // Ногами по прямой не выйти ни к одному маркеру (например, игрок в закрытой постройке) —
-        // строим как раньше, без проверки рельефа, чтобы GPS всё равно показал направление.
-        return new com.gpsnavigation.path.RoutePlanner(
-                plugin.network(), plugin.zones(), route.mapId, route.world,
-                loc.getX(), loc.getY() + 0.5, loc.getZ(), s.startSearchRadius, s.offroadPenalty,
-                m -> canSee(player, m) ? 1.0 : 1.5, startY, null).find(goal);
+    /** Администратору — где именно разорвана дорога: искать пропущенную связь среди сотен меток глазами долго. */
+    private void sendGaps(Player player, List<RoutePlanner.Gap> gaps) {
+        int shown = 0;
+        for (RoutePlanner.Gap g : gaps) {
+            RoadMarker a = plugin.network().get(g.from().uuid()), b = plugin.network().get(g.to().uuid());
+            if (a == null || b == null) continue;
+            if (shown++ == 5) {
+                Msg.send(player, "<gray>… и ещё разрывов: " + (gaps.size() - 5));
+                return;
+            }
+            RoadService.LinkCheck auto = plugin.roads().check(a, b);
+            String reason = auto == RoadService.LinkCheck.OK ? "связи нет, хотя соединить можно" : auto.text;
+            String fix = plugin.roads().check(a, b, true) == RoadService.LinkCheck.OK
+                    ? " <click:suggest_command:'/road link " + a.shortId() + " " + b.shortId() + "'><green>[соединить]</green></click>"
+                    : "";
+            Msg.send(player, "<yellow>Разрыв дороги: <white>" + a.shortId() + "</white> — <white>" + b.shortId()
+                    + "</white>, " + Msg.fmt(a.distance(b)) + " м <gray>(" + reason + ")"
+                    + " <click:suggest_command:'/tp " + a.x() + " " + a.y() + " " + a.z() + "'><aqua>[" + a.x() + " " + a.y()
+                    + " " + a.z() + "]</aqua></click>" + fix);
+        }
     }
 
-    /**
-     * Продлевает маршрут назад от игрока на length блоков — по линии, обратной направлению первых блоков пути,
-     * с прилипанием к земле. Так за спиной всегда есть узлы. Возвращает фактическую длину хвоста (0 — не продлён).
-     */
+    /** Возврат в основной поток из фонового; после выключения плагина результат просто отбрасывается. */
+    private void runSync(Runnable task) {
+        if (!plugin.isEnabled()) return;
+        try {
+            Bukkit.getScheduler().runTask(plugin, task);
+        } catch (IllegalStateException ignored) {
+            // Плагин выключился между проверкой и постановкой задачи (IllegalPluginAccessException).
+        }
+    }
+
+    /** Таймер основного потока: снятие снимков чанков в пределах бюджета тика. */
+    public void tickTerrain() {
+        terrain.tick();
+    }
+
+    /** Выключение: фоновые расчёты прерываются, их результаты не применяются. */
+    public void shutdown() {
+        terrain.clear();
+        pool.shutdownNow();
+    }
+
     private static double prependTail(Terrain t, List<Vector> pts, double length) {
         if (pts.size() < 2) return 0;
         Vector start = pts.get(0);
@@ -217,8 +447,10 @@ public final class RouteManager {
         int steps = (int) Math.ceil(length);
         for (int i = 1; i <= steps; i++) {
             double x = start.getX() + dx * i, z = start.getZ() + dz * i;
-            double ny = t.ground(x, z, y);
-            if (!Double.isNaN(ny) && Math.abs(ny - y) <= Terrain.STEP_DOWN) y = ny;
+            // За спиной стена или обрыв — хвост обрывается: указатель сквозь стену только сбивает с толку.
+            double ny = t.snap(x, z, y, Terrain.STEP_DOWN, Terrain.STEP_UP);
+            if (Double.isNaN(ny)) break;
+            y = ny;
             tail.add(new Vector(x, y, z));
         }
         java.util.Collections.reverse(tail);
@@ -230,6 +462,17 @@ public final class RouteManager {
         for (int i = 1; i <= tail.size(); i++) d += pts.get(i).distance(pts.get(i - 1));
         return d;
     }
+
+    /** Радиус поиска прохода по блокам и запас клеток: ~200 тысяч хватает на квартал с подвалами. */
+    private static final int WALK_RADIUS_MARGIN = 32;
+    private static final int MAX_WALK_RADIUS = 160;
+    private static final int WALK_CELLS = 200_000;
+    /** Спрыгнуть с 8 блоков — 2.5 сердца; выбирается, только если другого пути почти нет. */
+    private static final int MAX_DROP = 8;
+    /** Насколько дальше первого найденного маркера искать: другой выход может быть ближе к цели. */
+    private static final double WALK_SLACK = 32;
+    /** Как часто проверять, не появился ли выход, если сейчас его нет. */
+    private static final long NO_EXIT_RETRY_MS = 3000;
 
     /** Сколько столбцов блоков можно прочитать при проверке проходимости в A* и при прорисовке точек. */
     private static final int WALK_BUDGET = 60_000;
@@ -279,23 +522,14 @@ public final class RouteManager {
         addPoint(pts, to);
     }
 
-    /** Видит ли игрок маркер (нет твёрдых блоков между глазами и точкой над маркером). */
-    private boolean canSee(Player player, RoadMarker m) {
-        Location eye = player.getEyeLocation();
-        Vector dir = new Vector(m.cx() - eye.getX(), m.y() + 1.2 - eye.getY(), m.cz() - eye.getZ());
-        double dist = dir.length();
-        if (dist < 1) return true;
-        World w = player.getWorld();
-        if (!w.isChunkLoaded(m.x() >> 4, m.z() >> 4)) return true;
-        return w.rayTraceBlocks(eye, dir.normalize(), dist, org.bukkit.FluidCollisionMode.NEVER, true) == null;
-    }
-
     private static void addPoint(List<Vector> pts, Vector v) {
         if (pts.isEmpty() || pts.get(pts.size() - 1).distanceSquared(v) > 0.0001) pts.add(v);
     }
 
+    /** Пересчёт по ходу движения: запускается в фоне, до готовности указатели показывают прежний маршрут. */
     private boolean recalc(Player player, ActiveRoute route) {
-        String error = compute(player, route);
+        if (route.computing) return true;
+        String error = requestCompute(player, route);
         if (error != null) {
             routes.remove(route.playerId);
             clearVisuals(route);
@@ -339,6 +573,30 @@ public final class RouteManager {
             r.warnedWorld = false;
             r.needsRecalc = true;
         }
+        // Уже потерянный из-за расстояния сигнал возвращается на 4 блока ближе границы — чтобы на самой границе
+        // маршрут не мигал «потерян / восстановлен» при каждом шаге.
+        if (!plugin.hasSignal(player) || tooFarFromRoads(player, r.mapId, r.signalLost ? 4 : 0)) {
+            // Нет связи со спутниками: указатели и подсветка цели убираются, маршрут не пересчитывается.
+            // Прибытие к NPC всё равно засчитывается — иначе маршрут к NPC внутри такого региона не закончится.
+            if (player.getLocation().toVector().distance(new Vector(npc.x(), npc.y(), npc.z())) <= s.arriveDistance) {
+                stop(r.playerId, false);
+                Msg.send(player, "<green>Вы прибыли к <white>" + Msg.name(npc.displayName()) + "</white>!");
+                return;
+            }
+            if (!r.signalLost) {
+                r.signalLost = true;
+                clearVisuals(r);
+                Msg.send(player, s.signalLost);
+            }
+            Msg.actionBar(player, s.signalActionBar);
+            return;
+        }
+        if (r.signalLost) {
+            // Сигнал вернулся: маршрут строится заново от того места, где игрок вышел из региона.
+            r.signalLost = false;
+            r.needsRecalc = true;
+            Msg.send(player, s.signalRestored);
+        }
         if (r.needsRecalc && !recalc(player, r)) return;
 
         Vector pos = player.getLocation().toVector();
@@ -348,7 +606,21 @@ public final class RouteManager {
             stop(r.playerId, false);
             DisplayLibVisuals dl = plugin.displayLib();
             if (dl != null && dl.ready()) dl.arrive(player, new Location(player.getWorld(), npc.x(), npc.y() + 1.2, npc.z()));
-            Msg.send(player, "<green>Вы прибыли к <white>" + Msg.esc(npc.displayName()) + "</white>!");
+            Msg.send(player, "<green>Вы прибыли к <white>" + Msg.name(npc.displayName()) + "</white>!");
+            return;
+        }
+
+        if (r.noExit) {
+            // Дверь могли открыть, а игрок — выйти сам: проверяем снова, но не каждый тик.
+            if (System.currentTimeMillis() - r.lastRecalc >= NO_EXIT_RETRY_MS && !recalc(player, r)) return;
+            Msg.actionBar(player, s.signalNoExitBar);
+            return;
+        }
+
+        if (!r.ready) {
+            // Первый расчёт ещё идёт в фоне — указателей пока нет.
+            Msg.actionBar(player, "<green>GPS</green> <gray>→</gray> <white>" + Msg.name(npc.displayName())
+                    + "</white> <gray>| прокладываю маршрут…");
             return;
         }
 
@@ -358,14 +630,13 @@ public final class RouteManager {
             r.progress = pr[0];
             r.lastPosition = pos;
             if (pr[1] > s.recalcDistance && System.currentTimeMillis() - r.lastRecalc >= s.recalcCooldownMs) {
+                // Новый маршрут придёт из фона; до тех пор указатели остаются на прежнем.
                 if (!recalc(player, r)) return;
-                r.progress = r.startOffset;
-                r.lastPosition = pos;
             }
         }
         updatePointers(player, r);
         updateNpcHighlight(player, r, npc, toNpc);
-        Msg.actionBar(player, "<green>GPS</green> <gray>→</gray> <white>" + Msg.esc(npc.displayName())
+        Msg.actionBar(player, "<green>GPS</green> <gray>→</gray> <white>" + Msg.name(npc.displayName())
                 + "</white> <gray>|</gray> <yellow>" + Math.round(r.remaining()) + " м</yellow>");
     }
 

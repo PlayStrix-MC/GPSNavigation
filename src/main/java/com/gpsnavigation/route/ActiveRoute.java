@@ -51,6 +51,20 @@ public final class ActiveRoute {
     long lastRecalc;
     boolean needsRecalc;
     boolean warnedWorld;
+    /** Маршрут хотя бы раз построен (до этого точек нет — идёт первый расчёт). */
+    boolean ready;
+    /** Идёт расчёт в фоне; пока он не закончится, новый не запускается, а указатели показывают прежний маршрут. */
+    boolean computing;
+    /** Номер последнего запущенного расчёта: результат более старого расчёта отбрасывается. */
+    int calcSeq;
+    /** Игрок в регионе без сигнала GPS (WorldGuard, gps-signal deny): маршрут приостановлен. */
+    boolean signalLost;
+
+    /** От игрока нет прохода ни к одной дороге (закрытое помещение): указатели убраны, выход ищется снова. */
+    boolean noExit;
+
+    public boolean hasNoExit() { return noExit; }
+    public boolean isSignalLost() { return signalLost; }
 
     ActiveRoute(UUID playerId, String npcId, String mapId, String world) {
         this.playerId = playerId;
@@ -63,6 +77,8 @@ public final class ActiveRoute {
     public String mapId() { return mapId; }
     public List<RoadMarker> markers() { return markers; }
     public double progress() { return progress; }
+    /** Маршрут построен (а не ждёт первого расчёта). */
+    public boolean isReady() { return ready; }
 
     public double totalLength() {
         return cumulative.length == 0 ? 0 : cumulative[cumulative.length - 1];

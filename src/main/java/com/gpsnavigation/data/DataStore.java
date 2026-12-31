@@ -38,7 +38,18 @@ public abstract class DataStore {
 
     public void markDirty() {
         dirty = true;
+        version++;
     }
+
+    /**
+     * Номер версии данных: растёт при каждом изменении и перечитывании. По нему кэшируются снимки
+     * (например, граф дорог для расчёта маршрута в отдельном потоке) — пока версия та же, снимок верен.
+     */
+    public int version() {
+        return version;
+    }
+
+    private int version;
 
     public void clearDirty() {
         dirty = false;
@@ -62,6 +73,7 @@ public abstract class DataStore {
         }
         read(data);
         dirty = false;
+        version++;
         if (migrated) {
             try {
                 Files.createDirectories(file.toPath().getParent());

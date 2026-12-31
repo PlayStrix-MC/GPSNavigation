@@ -67,7 +67,7 @@ public final class RoadEditor {
             sb.append("\n<red>  Отклонено: <gray>").append(Msg.esc(String.join("; ", r.rejected)));
         }
         for (GpsNpc npc : r.npcsLinked) {
-            sb.append("\n<aqua>  NPC ").append(Msg.esc(npc.displayName())).append(" привязан к этому маркеру");
+            sb.append("\n<aqua>  NPC <white>").append(Msg.name(npc.displayName())).append("</white> привязан к этому маркеру");
         }
         Msg.send(p, sb.toString());
     }
@@ -94,10 +94,10 @@ public final class RoadEditor {
         StringBuilder sb = new StringBuilder("<green>Маркер <white>" + marker.shortId() + "</white> удалён, разорвано связей: " + d.formerNeighbors + ".");
         for (GpsNpc n : d.relinked) {
             RoadMarker nm = plugin.network().get(n.linkedMarker());
-            sb.append("\n<aqua>  NPC ").append(Msg.esc(n.displayName())).append(" перепривязан к ").append(nm == null ? "?" : nm.shortId());
+            sb.append("\n<aqua>  NPC <white>").append(Msg.name(n.displayName())).append("</white> перепривязан к ").append(nm == null ? "?" : nm.shortId());
         }
         for (GpsNpc n : d.orphaned) {
-            sb.append("\n<red>  NPC ").append(Msg.esc(n.displayName())).append(" остался без привязки — GPS к нему не построит маршрут");
+            sb.append("\n<red>  NPC <white>").append(Msg.name(n.displayName())).append("</white> остался без привязки — GPS к нему не построит маршрут");
         }
         Msg.send(sender, sb.toString());
     }
@@ -186,7 +186,7 @@ public final class RoadEditor {
             neighbors.add("<white>" + o.shortId() + "</white>" + state);
         }
         List<String> npcs = new ArrayList<>();
-        for (GpsNpc n : plugin.npcs().linkedTo(m.uuid())) npcs.add(Msg.esc(n.displayName()) + " <dark_gray>(" + n.id() + ")</dark_gray>");
+        for (GpsNpc n : plugin.npcs().linkedTo(m.uuid())) npcs.add("<white>" + Msg.name(n.displayName()) + "</white> <dark_gray>(" + n.id() + ")</dark_gray>");
         DeadZone zone = plugin.zones().zoneAt(m.mapId(), m.cx(), m.cz());
         StringBuilder sb = new StringBuilder();
         sb.append("<green>Маркер <white><bold>").append(m.shortId()).append("</bold></white> <dark_gray>").append(m.uuid()).append("</dark_gray>");

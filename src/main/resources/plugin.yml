@@ -1,10 +1,10 @@
 name: GPSNavigation
 version: '${version}'
 main: com.gpsnavigation.GPSNavigation
-api-version: '1.21'
+api-version: '${apiVersion}'
 description: GPS-навигация к NPC по дорожной сети с мёртвыми зонами
 authors: [pavelkucan]
-softdepend: [DisplayLib]
+softdepend: [DisplayLib, WorldGuard]
 
 commands:
   gps:
@@ -12,13 +12,13 @@ commands:
     usage: /gps [give|start <npc>|stop|status|reload]
   road:
     description: Управление дорожной сетью
-    usage: /road <wand|show|info|remove|link|unlink|type|list>
+    usage: /road <wand|show|info|remove|link|unlink|list>
   gpszone:
     description: Управление мёртвыми зонами
     usage: /gpszone <wand|show|list|here|info|remove|link|unlink>
   gpsnpc:
     description: Управление NPC навигации
-    usage: /gpsnpc <create|remove|move|rename|desc|icon|relink|list|info>
+    usage: /gpsnpc <create|remove|move|rename|desc|icon|relink|list|listorder|highlight|info|bind|unbind>
   gpsmap:
     description: Управление картами местности
     usage: /gpsmap <create|remove|list|select|rename|desc|icon>

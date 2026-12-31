@@ -84,6 +84,26 @@ public final class DebugRenderer {
         for (TextDisplay t : map.values()) plugin.visuals().remove(t);
     }
 
+    /**
+     * Убирает подписи, оставшиеся в мире без владельца (например, вернулись вместе с выгруженным чанком).
+     * Вызывается таймером и сразу после удаления NPC.
+     */
+    public void sweepLostLabels() {
+        Set<UUID> tracked = new HashSet<>();
+        for (Map<String, TextDisplay> own : labels.values()) {
+            for (TextDisplay t : own.values()) tracked.add(t.getUniqueId());
+        }
+        plugin.visuals().removeLostLabels(tracked);
+    }
+
+    /** NPC удалён: его подпись убирается у всех сразу, не дожидаясь перерисовки. */
+    public void onNpcRemoved(String npcId) {
+        String key = "n:" + npcId;
+        for (Map<String, TextDisplay> own : labels.values()) plugin.visuals().remove(own.remove(key));
+        for (Map<String, String> texts : labelTexts.values()) texts.remove(key);
+        sweepLostLabels();
+    }
+
     public void tick() {
         for (Player p : Bukkit.getOnlinePlayers()) {
             boolean toggled = enabled.contains(p.getUniqueId()) && p.hasPermission("gps.admin.debug");
@@ -172,7 +192,7 @@ public final class DebugRenderer {
                 String key = "n:" + n.id();
                 wantedLabels.add(key);
                 label(p, key, new Location(p.getWorld(), n.x(), n.y() + 2.4, n.z()),
-                        "<yellow>NPC " + Msg.esc(n.displayName()) + "\n" + (linked == null ? "<red>не привязан" : "<gray>→ " + linked.shortId()));
+                        "<yellow>NPC <white>" + Msg.name(n.displayName()) + "</white>\n" + (linked == null ? "<red>не привязан" : "<gray>→ " + linked.shortId()));
             }
         }
 

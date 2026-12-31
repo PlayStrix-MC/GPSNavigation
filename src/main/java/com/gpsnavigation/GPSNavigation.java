@@ -59,7 +59,43 @@ public final class GPSNavigation extends JavaPlugin {
     private BukkitTask routeTask;
     private BukkitTask debugTask;
     private BukkitTask autosaveTask;
+    private BukkitTask terrainTask;
+    private BukkitTask terrainSweepTask;
     private boolean saveScheduled;
+
+    /** Флаг WorldGuard «gps-signal» зарегистрирован. */
+    private boolean signalFlag;
+    /** Первая ошибка проверки региона уже записана в консоль (дальше не спамим). */
+    private boolean signalErrorLogged;
+
+    @Override
+    public void onLoad() {
+        // Флаги WorldGuard регистрируются только до его включения, т. е. здесь (WorldGuard — softdepend).
+        if (getServer().getPluginManager().getPlugin("WorldGuard") == null) return;
+        try {
+            signalFlag = com.gpsnavigation.hook.WorldGuardSignal.register(getLogger());
+        } catch (Throwable t) {
+            signalFlag = false;
+            getLogger().warning("WorldGuard не подключён (" + t + ") — регионы без сигнала GPS не работают.");
+        }
+    }
+
+    /**
+     * Есть ли у игрока сигнал GPS. Нет — если он в регионе WorldGuard с флагом {@code gps-signal deny}.
+     * Без WorldGuard сигнал есть везде.
+     */
+    public boolean hasSignal(Player player) {
+        if (!signalFlag) return true;
+        try {
+            return !com.gpsnavigation.hook.WorldGuardSignal.noSignal(player);
+        } catch (Throwable t) {
+            if (!signalErrorLogged) {
+                signalErrorLogged = true;
+                getLogger().log(java.util.logging.Level.WARNING, "Ошибка проверки флага gps-signal — считаем, что сигнал есть", t);
+            }
+            return true;
+        }
+    }
 
     @Override
     public void onEnable() {
@@ -87,6 +123,7 @@ public final class GPSNavigation extends JavaPlugin {
         hookDisplayLib();
         if (displayLib != null) getLogger().info("Указатели GPS: DisplayLib (тропа Ока Края, пакетами).");
         else if (packets.isAvailable()) getLogger().info("Указатели GPS: пакеты (без серверных сущностей).");
+        if (signalFlag) getLogger().info("WorldGuard: флаг «gps-signal» — в регионах с deny у GPS нет сигнала.");
         int stale = visuals.cleanupStale();
         if (stale > 0) getLogger().info("Удалено оставшихся визуальных сущностей: " + stale);
 
@@ -94,6 +131,7 @@ public final class GPSNavigation extends JavaPlugin {
         getServer().getPluginManager().registerEvents(new GuiListener(this), this);
         getServer().getPluginManager().registerEvents(new PlayerListener(this), this);
         getServer().getPluginManager().registerEvents(new com.gpsnavigation.listener.CommandVisibilityListener(), this);
+        getServer().getPluginManager().registerEvents(routes.terrainCache(), this);
 
         register("gps", new GpsCommand(this));
         register("road", new RoadCommand(this));
@@ -109,7 +147,10 @@ public final class GPSNavigation extends JavaPlugin {
     @Override
     public void onDisable() {
         stopTasks();
-        if (routes != null) routes.stopAll();
+        if (routes != null) {
+            routes.stopAll();
+            routes.shutdown();
+        }
         if (displayLib != null) {
             try {
                 displayLib.shutdown();
@@ -198,9 +239,17 @@ public final class GPSNavigation extends JavaPlugin {
         debugTask = Bukkit.getScheduler().runTaskTimer(this, () -> debug.tick(), 20L, settings.debugInterval);
         long autosave = settings.autosaveSeconds * 20L;
         autosaveTask = Bukkit.getScheduler().runTaskTimer(this, () -> saveNow(true), autosave, autosave);
+        // Снимки чанков для фонового расчёта маршрутов — каждый тик, с ограничением по времени.
+        terrainTask = Bukkit.getScheduler().runTaskTimer(this, () -> routes.tickTerrain(), 1L, 1L);
+        terrainSweepTask = Bukkit.getScheduler().runTaskTimer(this, () -> {
+            routes.terrainCache().sweep();
+            debug.sweepLostLabels();
+        }, 600L, 600L);
     }
 
     private void stopTasks() {
+        if (terrainTask != null) terrainTask.cancel();
+        if (terrainSweepTask != null) terrainSweepTask.cancel();
         if (routeTask != null) routeTask.cancel();
         if (debugTask != null) debugTask.cancel();
         if (autosaveTask != null) autosaveTask.cancel();
