@@ -10,7 +10,7 @@ repositories {
     maven("https://repo.papermc.io/repository/maven-public/")
 }
 
-// Обычная сборка использует настоящий Paper API (Purpur 1.21.11 полностью с ним совместим).
+// Обычная сборка использует настоящий Paper API (Purpur 26.3 полностью с ним совместим).
 // Для офлайн-проверки компиляции можно передать -PlocalApiJar=путь/к/api.jar
 val localApiJar = providers.gradleProperty("localApiJar").orNull
 
@@ -25,12 +25,12 @@ dependencies {
 }
 
 java {
-    toolchain.languageVersion.set(JavaLanguageVersion.of(21))
+    toolchain.languageVersion.set(JavaLanguageVersion.of(25))
 }
 
 tasks.withType<JavaCompile>().configureEach {
     options.encoding = "UTF-8"
-    options.release.set(21)
+    options.release.set(25)
 }
 
 tasks.processResources {
@@ -41,7 +41,7 @@ tasks.processResources {
 }
 
 tasks.jar {
-    archiveFileName.set("GPSNavigation-${project.version}.jar")
+    archiveFileName.set("GPSNavigation-${project.version}-26.3.jar")
     // Плагин обращается к классам сервера по mojang-именам — Paper не должен их переименовывать.
     manifest {
         attributes("paperweight-mappings-namespace" to "mojang")

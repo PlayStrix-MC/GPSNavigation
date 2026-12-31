@@ -61,8 +61,20 @@ public final class GpsCommand extends BaseCommand {
                 }
                 GpsNpc npc = plugin.npcs().get(r.npcId());
                 TerrainMap map = plugin.maps().get(r.mapId());
+                if (r.isSignalLost()) {
+                    Msg.send(p, "<yellow>GPS: нет сигнала <gray>— маршрут к <white>" + (npc == null ? "?" : Msg.name(npc.displayName())) + "</white> продолжится, когда сигнал вернётся.");
+                    return true;
+                }
+                if (r.hasNoExit()) {
+                    Msg.send(p, "<yellow>GPS: не найден выход к дороге <gray>— маршрут к <white>" + (npc == null ? "?" : Msg.name(npc.displayName())) + "</white> продолжится, когда вы выйдете.");
+                    return true;
+                }
+                if (!r.isReady()) {
+                    Msg.send(p, "<green>GPS активен <gray>— маршрут к <white>" + (npc == null ? "?" : Msg.name(npc.displayName())) + "</white> прокладывается…");
+                    return true;
+                }
                 Msg.send(p, "<green>GPS активен"
-                        + "\n<gray>  Цель: <white>" + (npc == null ? "?" : Msg.esc(npc.displayName()))
+                        + "\n<gray>  Цель: <white>" + (npc == null ? "?" : Msg.name(npc.displayName()))
                         + "\n<gray>  Карта: <white>" + (map == null ? Msg.esc(r.mapId()) : Msg.esc(map.displayName()))
                         + "\n<gray>  Пройдено: <white>" + Math.round(r.progress()) + " м</white>, осталось: <yellow>" + Math.round(r.remaining()) + " м"
                         + "\n<gray>  Маркеров на пути: <white>" + r.markers().size()

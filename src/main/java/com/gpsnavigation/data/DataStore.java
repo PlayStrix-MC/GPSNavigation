@@ -20,6 +20,7 @@ public abstract class DataStore {
     private final File legacy;
     private final String header;
     private boolean dirty;
+    private int version;
 
     /** @param baseName имя файла без расширения, например "markers" */
     protected DataStore(File dataFolder, String baseName, String header) {
@@ -38,6 +39,7 @@ public abstract class DataStore {
 
     public void markDirty() {
         dirty = true;
+        version++;
     }
 
     public void clearDirty() {
@@ -62,6 +64,7 @@ public abstract class DataStore {
         }
         read(data);
         dirty = false;
+        version++;
         if (migrated) {
             try {
                 Files.createDirectories(file.toPath().getParent());
@@ -92,4 +95,8 @@ public abstract class DataStore {
     protected abstract void read(YamlConfiguration data);
 
     protected abstract void write(YamlConfiguration data);
+
+    public int version() {
+        return this.version;
+    }
 }

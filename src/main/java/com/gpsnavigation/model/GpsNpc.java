@@ -10,6 +10,8 @@ import java.util.UUID;
 
 /** Точка назначения GPS (NPC). Привязывается к ближайшему дорожному маркеру своей карты. */
 public final class GpsNpc {
+    private int order;
+    private boolean highlight;
 
     private final String id;
     private String mapId;
@@ -66,5 +68,21 @@ public final class GpsNpc {
 
     public String coords() {
         return (int) Math.floor(x) + ", " + (int) Math.floor(y) + ", " + (int) Math.floor(z);
+    }
+
+    public boolean highlight() {
+        return this.highlight;
+    }
+
+    public void highlight(boolean value) {
+        this.highlight = value;
+    }
+
+    public int order() {
+        return this.order;
+    }
+
+    public void order(int value) {
+        this.order = Math.max(0, value);
     }
 }

@@ -16,11 +16,19 @@ public final class Terrain {
     public static final int STEP_DOWN = 3;
 
     private final World world;
+    private final BlockSource blocks;
     /** Сколько ещё столбцов можно проверить (защита от долгих расчётов на огромных картах). */
     private int budget;
 
     public Terrain(World world, int budget) {
         this.world = world;
+        this.blocks = new LiveSource(world);
+        this.budget = budget;
+    }
+
+    public Terrain(BlockSource blocks, int budget) {
+        this.world = null;
+        this.blocks = blocks;
         this.budget = budget;
     }
 
@@ -29,16 +37,16 @@ public final class Terrain {
     }
 
     private boolean loaded(int bx, int bz) {
-        return world.isChunkLoaded(bx >> 4, bz >> 4);
+        return blocks.loaded(bx, bz);
     }
 
     private boolean solid(int x, int y, int z) {
-        return world.getBlockAt(x, y, z).getType().isSolid();
+        return blocks.solid(x, y, z);
     }
 
     /** Можно ли стоять на высоте y (ноги) в столбце bx, bz. */
     public boolean standable(int bx, int y, int bz) {
-        if (y <= world.getMinHeight() || y >= world.getMaxHeight() - 2) return false;
+        if (y <= blocks.minHeight() || y >= blocks.maxHeight() - 2) return false;
         return solid(bx, y - 1, bz) && !solid(bx, y, bz) && !solid(bx, y + 1, bz);
     }
 
@@ -172,7 +180,7 @@ public final class Terrain {
                 if (!loaded(bx + dx, bz + dz)) continue;
                 for (int dy = -R; dy <= R; dy++) {
                     int cx = bx + dx, cy = by + dy, cz = bz + dz;
-                    if (cy <= world.getMinHeight() || cy >= world.getMaxHeight() - 2) continue;
+                    if (cy <= blocks.minHeight() || cy >= blocks.maxHeight() - 2) continue;
                     if (solid(cx, cy, cz) || solid(cx, cy + 1, cz)) continue;
                     // Вниз (в пещеры под поверхностью) — в 4 раза «дальше», чем вверх и в стороны.
                     double d = dx * dx + dz * dz + (dy < 0 ? 4.0 * dy * dy : dy * dy);
@@ -199,12 +207,48 @@ public final class Terrain {
         int steps = (int) Math.ceil(len);
         double y = ay;
         for (int i = 1; i <= steps; i++) {
-            if (budget <= 0) return y;
+            if (budget <= 0) return Double.NaN;
             double t = (double) i / steps;
             double ny = snap(ax + (bx - ax) * t, az + (bz - az) * t, y, STEP_DOWN, STEP_UP);
             if (Double.isNaN(ny)) return Double.NaN;
             y = ny;
         }
         return y;
+    }
+
+    private record LiveSource(World world) implements BlockSource {
+        @Override
+        public boolean loaded(int bx, int bz) {
+            return this.world.isChunkLoaded(bx >> 4, bz >> 4);
+        }
+
+        @Override
+        public int kind(int x, int y, int z) {
+            return BlockKind.of(this.world.getBlockAt(x, y, z).getType());
+        }
+
+        @Override
+        public int minHeight() {
+            return this.world.getMinHeight();
+        }
+
+        @Override
+        public int maxHeight() {
+            return this.world.getMaxHeight();
+        }
+    }
+
+    public static interface BlockSource {
+        public boolean loaded(int bx, int bz);
+
+        public int kind(int x, int y, int z);
+
+        default public boolean solid(int x, int y, int z) {
+            return BlockKind.solid(this.kind(x, y, z));
+        }
+
+        public int minHeight();
+
+        public int maxHeight();
     }
 }

@@ -52,4 +52,8 @@ public final class Msg {
     public static String fmt(double value) {
         return String.format(java.util.Locale.ROOT, "%.1f", value);
     }
+
+    public static String name(String text) {
+        return text == null ? "" : PARSER.serialize(PARSER.deserialize(text));
+    }
 }

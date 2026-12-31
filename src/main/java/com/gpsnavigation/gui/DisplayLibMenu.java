@@ -1,10 +1,23 @@
 package com.gpsnavigation.gui;
 
 import com.gpsnavigation.GPSNavigation;
+import com.gpsnavigation.data.NpcManager;
 import com.gpsnavigation.model.GpsNpc;
 import com.gpsnavigation.model.TerrainMap;
 import com.gpsnavigation.route.ActiveRoute;
+import com.gpsnavigation.util.Msg;
+import com.gpsnavigation.util.RichText;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.WeakHashMap;
+import java.util.function.BiConsumer;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.Sound;
 import org.bukkit.entity.Player;
@@ -17,77 +30,55 @@ import padej.displayLib.ui.ScreenInstance;
 import padej.displayLib.ui.UIManager;
 import padej.displayLib.ui.widgets.Widget;
 
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.UUID;
-
-/**
- * Меню путеводителя на экране DisplayLib (screens/gps_navigator.jmc).
- * <p>
- * Карточки NPC (по 6 на страницу): клик — выбор (зелёная полоса слева, галочка, имя подсвечивается),
- * повторный клик — снять выбор. Нижняя кнопка — «Проложить маршрут» / «Отменить маршрут».
- * Экран приватный и рисуется пакетами — его видит только этот игрок.
- * Класс загружается, только если установлен DisplayLib.
- */
 public final class DisplayLibMenu implements Listener {
-
     public static final String SCREEN = "gps_navigator";
-    private static final int PER_PAGE = 6;
-    private static final double PX = 1.0 / 40.0;
-
-    /** Общий масштаб меню — должен совпадать с масштабом вёрстки gps_navigator.jmc. */
+    private static final double PX = 0.025;
     private static final double K = 0.4;
-    /** Доп. множитель текста — должен совпадать с вёрсткой gps_navigator.jmc. */
     private static final double T = 1.3;
-    // Масштабы из gps_navigator.jmc (нужны для выравнивания и анимаций)
-    private static final double NAME_SCALE = 0.5 * K * T;
-    private static final double DESC_SCALE = 0.36 * K * T;
-    private static final double SUB_SCALE = 0.36 * K * T;
-    private static final double CHECK_SCALE = 0.85 * K * T;
-    private static final double ACCENT_SX = 0.05 * K * 40 / 49;
-    private static final double ACCENT_SY = 4 * (0.62 - 0.14) * K;
-    /** Ширина текстовой области карточки, блоки (от левого края текста до галочки). */
-    private static final double TEXT_AREA = (2.12 - 0.56 - 0.42) * K;
-
-    private static final class State {
-        final List<String> npcIds = new ArrayList<>();
-        int page;
-        String selected;
-    }
-
+    private static final double NAME_SCALE = 0.26;
+    private static final double DESC_SCALE = 0.1872;
+    private static final double SUB_SCALE = 0.1872;
+    private static final double CHECK_SCALE = 0.44200000000000006;
+    private static final double ACCENT_SX = 0.0163265306122449;
+    private static final double ACCENT_SY = 0.768;
+    private static final double TEXT_AREA = 0.45600000000000007;
+    private static final double WIDE_TEXT_AREA = 1.088;
+    private static final double WIDE_ACCENT_SY = 0.6;
+    private static final double ICON_SCALE = 0.6400000000000001;
+    private static final double ICON_WIDTH = 0.12800000000000003;
+    private static final double ICON_GAP = 0.04000000000000001;
     private final GPSNavigation plugin;
     private final Map<UUID, State> states = new HashMap<>();
+    private final Map<ScreenInstance, Map<String, Object>> drawn = new WeakHashMap<>();
 
     public DisplayLibMenu(GPSNavigation plugin) {
         this.plugin = plugin;
     }
 
-    // ---------- Открытие ----------
-
     public boolean open(Player player) {
         State st = new State();
-        for (GpsNpc npc : visibleNpcs(player)) st.npcIds.add(npc.id());
-        ActiveRoute r = plugin.routes().get(player.getUniqueId());
+        List<Boolean> wide = new ArrayList<>();
+        for (GpsNpc npc : this.visibleNpcs(player)) {
+            st.npcIds.add(npc.id());
+            wide.add(npc.highlight());
+        }
+        st.layout = new MenuLayout(wide);
+        ActiveRoute r = this.plugin.routes().get(player.getUniqueId());
         if (r != null && st.npcIds.contains(r.npcId())) {
             st.selected = r.npcId();
-            st.page = st.npcIds.indexOf(r.npcId()) / PER_PAGE;
+            st.page = st.layout.pageOf(st.npcIds.indexOf(r.npcId()));
         }
-        if (!UIManager.getInstance().openScreen(player, SCREEN, spawnLocation(player),
-                player.getLocation().getYaw() + 180f, 0f)) return false;
-        states.put(player.getUniqueId(), st);
-        render(player, st, true);
+        if (UIManager.getInstance().getActiveScreen(player) != null) {
+            UIManager.getInstance().closeScreen(player);
+        }
+        if (!UIManager.getInstance().openScreen(player, SCREEN, this.spawnLocation(player), Float.valueOf(player.getLocation().getYaw() + 180.0f), Float.valueOf(0.0f))) {
+            return false;
+        }
+        this.states.put(player.getUniqueId(), st);
+        this.render(player, st, true);
         return true;
     }
 
-    /**
-     * Точка центра экрана: перед игроком по горизонтали (gui.screen-distance), на высоте глаз + gui.screen-height.
-     * Экран всегда вертикальный и смотрит на игрока — не уходит в землю и не заваливается, если игрок смотрит вниз.
-     */
     private org.bukkit.Location spawnLocation(Player player) {
         org.bukkit.Location eye = player.getEyeLocation();
         double yaw = Math.toRadians(eye.getYaw());
@@ -100,16 +91,17 @@ public final class DisplayLibMenu implements Listener {
         return loc;
     }
 
-    /** NPC всех карт мира игрока (если в мире карт нет — все NPC), по карте и имени. */
     private List<GpsNpc> visibleNpcs(Player player) {
         List<GpsNpc> list = new ArrayList<>();
-        for (TerrainMap map : plugin.maps().inWorld(player.getWorld().getName())) list.addAll(plugin.npcs().ofMap(map.id()));
-        if (list.isEmpty()) list.addAll(plugin.npcs().all());
-        list.sort(Comparator.comparing((GpsNpc n) -> n.mapId()).thenComparing(n -> n.displayName().toLowerCase(Locale.ROOT)));
+        for (TerrainMap map : this.plugin.maps().inWorld(player.getWorld().getName())) {
+            list.addAll(this.plugin.npcs().ofMap(map.id()));
+        }
+        if (list.isEmpty()) {
+            list.addAll(this.plugin.npcs().all());
+        }
+        list.sort(NpcManager.MENU_ORDER);
         return list;
     }
-
-    // ---------- Отрисовка ----------
 
     private ScreenInstance screen(Player player) {
         ScreenInstance si = UIManager.getInstance().getActiveScreen(player);
@@ -122,40 +114,34 @@ public final class DisplayLibMenu implements Listener {
     }
 
     private void render(Player player, State st, boolean animate) {
-        ScreenInstance si = screen(player);
-        if (si == null) return;
-        int pages = Math.max(1, (st.npcIds.size() + PER_PAGE - 1) / PER_PAGE);
-        st.page = Math.max(0, Math.min(st.page, pages - 1));
-        ActiveRoute route = plugin.routes().get(player.getUniqueId());
-        String active = route == null ? null : route.npcId();
-
-        for (int i = 0; i < PER_PAGE; i++) {
-            int idx = st.page * PER_PAGE + i;
-            GpsNpc npc = idx < st.npcIds.size() ? plugin.npcs().get(st.npcIds.get(idx)) : null;
-            renderCard(si, i, npc, npc != null && npc.id().equals(st.selected), npc != null && npc.id().equals(active), animate);
+        int[] bar;
+        String color;
+        String text;
+        ScreenInstance si = this.screen(player);
+        if (si == null) {
+            return;
         }
-
-        set(si, "empty_lbl", w -> w.visible(st.npcIds.isEmpty()));
+        int pages = st.layout.pages();
+        st.page = Math.max(0, Math.min(st.page, pages - 1));
+        ActiveRoute route = this.plugin.routes().get(player.getUniqueId());
+        String active = route == null ? null : route.npcId();
+        for (int r = 0; r < 3; ++r) {
+            MenuLayout.Row row = st.layout.row(st.page, r);
+            boolean wide = row != null && row.wide();
+            this.card(si, "wide_" + r, true, st, wide ? row.left() : -1, active, animate);
+            this.card(si, "card_" + r * 2, false, st, row == null || wide ? -1 : row.left(), active, animate);
+            this.card(si, "card_" + (r * 2 + 1), false, st, row == null || wide ? -1 : row.right(), active, animate);
+        }
+        DisplayLibMenu.set(si, "empty_lbl", w -> w.visible(st.npcIds.isEmpty()));
         boolean paged = pages > 1;
         for (String id : new String[]{"btn_prev", "btn_prev_lbl", "btn_next", "btn_next_lbl", "page_lbl"}) {
-            boolean show = paged && !(id.startsWith("btn_prev") && st.page == 0)
-                    && !(id.startsWith("btn_next") && st.page >= pages - 1);
-            set(si, id, w -> w.visible(show));
+            boolean show = !(!paged || id.startsWith("btn_prev") && st.page == 0 || id.startsWith("btn_next") && st.page >= pages - 1);
+            DisplayLibMenu.set(si, id, w -> w.visible(show));
         }
-        set(si, "page_lbl", w -> w.text(seg("Страница " + (st.page + 1) + " из " + pages, "#8b93a7")));
-
-        String sub = st.selected != null && plugin.npcs().get(st.selected) != null
-                ? "Цель: " + plugin.npcs().get(st.selected).displayName()
-                : active != null && plugin.npcs().get(active) != null
-                ? "Сейчас: " + plugin.npcs().get(active).displayName()
-                : "Выберите, куда идти";
-        setLeft(si, "hdr_sub", fit(sub, 3.6 * K, SUB_SCALE), "#8b93a7", SUB_SCALE);
-
-        // Главная кнопка
-        GpsNpc sel = st.selected == null ? null : plugin.npcs().get(st.selected);
-        String text;
-        String color;
-        int[] bar;
+        this.update(si, "page_lbl", "text", DisplayLibMenu.seg("Страница " + (st.page + 1) + " из " + pages, "#8b93a7"), WidgetAPI::text);
+        String sub = st.selected != null && this.plugin.npcs().get(st.selected) != null ? "Цель: " + Msg.name(this.plugin.npcs().get(st.selected).displayName()) : (active != null && this.plugin.npcs().get(active) != null ? "Сейчас: " + Msg.name(this.plugin.npcs().get(active).displayName()) : "Выберите, куда идти");
+        this.setText(si, "hdr_sub", DisplayLibMenu.fit(RichText.segments(sub, "#8b93a7"), 1.4400000000000002, 0.1872), 0.1872, false);
+        GpsNpc sel = st.selected == null ? null : this.plugin.npcs().get(st.selected);
         if (sel == null) {
             text = "Выберите NPC";
             color = "#8b93a7";
@@ -169,80 +155,111 @@ public final class DisplayLibMenu implements Listener {
             color = "#7dffb0";
             bar = new int[]{61, 255, 138};
         }
-        set(si, "btn_go_lbl", w -> w.text(seg(text, color)));
-        set(si, "btn_go_bar", w -> w.bgColor(bar[0], bar[1], bar[2]));
+        this.update(si, "btn_go_lbl", "text", DisplayLibMenu.seg(text, color), WidgetAPI::text);
+        this.update(si, "btn_go_bar", "color", List.of(Integer.valueOf(bar[0]), Integer.valueOf(bar[1]), Integer.valueOf(bar[2])), (w, c) -> w.bgColor((double)((Integer)c.get(0)).intValue(), (double)((Integer)c.get(1)).intValue(), (double)((Integer)c.get(2)).intValue()));
     }
 
-    private void renderCard(ScreenInstance si, int i, GpsNpc npc, boolean selected, boolean active, boolean animate) {
-        String p = "card_" + i;
-        boolean show = npc != null;
-        for (String suffix : new String[]{"", "_icon", "_name", "_desc"}) {
-            set(si, p + suffix, w -> w.visible(show));
-        }
+    private void card(ScreenInstance si, String p, boolean wide, State st, int index, String active, boolean animate) {
+        GpsNpc npc = index < 0 ? null : this.plugin.npcs().get(st.npcIds.get(index));
+        this.renderCard(si, p, wide, npc, npc != null && npc.id().equals(st.selected), npc != null && npc.id().equals(active), animate);
+    }
+
+    private void renderCard(ScreenInstance si, String p, boolean wide, GpsNpc npc, boolean selected, boolean active, boolean animate) {
+        String descColor;
+        String desc;
+        boolean show;
+        show = npc != null;
         if (!show) {
-            set(si, p + "_accent", w -> w.visible(false));
-            set(si, p + "_check", w -> w.visible(false));
+            DisplayLibMenu.showCard(si, p, wide, false);
+            DisplayLibMenu.set(si, p + "_accent", w -> w.visible(false));
+            DisplayLibMenu.set(si, p + "_check", w -> w.visible(false));
             return;
         }
-        String[] sprite = sprite(npc.icon());
-        set(si, p + "_icon", w -> w.sprite(sprite[0], sprite[1]));
-        setLeft(si, p + "_name", fit(npc.displayName(), TEXT_AREA, NAME_SCALE), selected ? "#7dffb0" : "#ffffff", NAME_SCALE);
-
-        String desc;
-        String descColor;
+        List<String> sprite = List.of(DisplayLibMenu.sprite(npc.icon()));
+        this.update(si, p + "_icon", "sprite", sprite, (w, s) -> w.sprite((String)s.get(0), (String)s.get(1)));
+        double area = wide ? 1.088 : 0.45600000000000007;
+        List<RichText.Seg> name = DisplayLibMenu.fit(RichText.segments(npc.displayName(), selected ? "#7dffb0" : "#ffffff"), area, 0.26);
+        this.setText(si, p + "_name", name, 0.26, wide);
         if (active) {
             desc = "● Маршрут активен";
             descColor = "#55e6ff";
-        } else if (plugin.network().get(npc.linkedMarker()) == null) {
+        } else if (this.plugin.network().get(npc.linkedMarker()) == null) {
             desc = "Нет дороги к NPC";
             descColor = "#ff7b7b";
         } else if (!npc.description().isEmpty()) {
             desc = npc.description().get(0);
             descColor = "#8b93a7";
         } else {
-            TerrainMap map = plugin.maps().get(npc.mapId());
+            TerrainMap map = this.plugin.maps().get(npc.mapId());
             desc = map == null ? npc.mapId() : map.displayName();
             descColor = "#8b93a7";
         }
-        setLeft(si, p + "_desc", fit(desc, TEXT_AREA, DESC_SCALE), descColor, DESC_SCALE);
-
-        WidgetAPI accent = w(si, p + "_accent");
-        WidgetAPI check = w(si, p + "_check");
-        if (accent == null || check == null) return;
+        List<RichText.Seg> descText = DisplayLibMenu.fit(List.of(new RichText.Seg(desc, descColor)), area, 0.1872);
+        this.setText(si, p + "_desc", descText, 0.1872, wide);
+        if (wide) {
+            double half = Math.max((double)DisplayLibMenu.textWidth(name) * 0.26, (double)DisplayLibMenu.textWidth(descText) * 0.1872) * 0.025 / 2.0;
+            double dx = half + 0.04000000000000001 + 0.06400000000000002;
+            double shift = -0.016000000000000004;
+            this.update(si, p + "_icon2", "sprite", sprite, (w, s) -> w.sprite((String)s.get(0), (String)s.get(1)));
+            this.update(si, p + "_icon", "x", shift - dx, (w, x) -> w.translation(x.doubleValue(), 0.0, 0.0));
+            this.update(si, p + "_icon2", "x", shift + dx, (w, x) -> w.translation(x.doubleValue(), 0.0, 0.0));
+        }
+        DisplayLibMenu.showCard(si, p, wide, true);
+        WidgetAPI accent = DisplayLibMenu.w(si, p + "_accent");
+        WidgetAPI check = DisplayLibMenu.w(si, p + "_check");
+        if (accent == null || check == null) {
+            return;
+        }
+        double accentSy = wide ? 0.6 : 0.768;
         boolean wasShown = check.visible();
         accent.visible(selected);
         check.visible(selected);
         if (selected && animate && !wasShown) {
-            // Галочка «выпрыгивает», полоса вырастает — клиент интерполирует за 4 тика.
-            check.scale(0.01, 0.01, 1);
-            accent.scale(ACCENT_SX, 0.01, 1);
-            Bukkit.getScheduler().runTask(plugin, () -> {
-                check.scale(CHECK_SCALE, CHECK_SCALE, 1, 4);
-                accent.scale(ACCENT_SX, ACCENT_SY, 1, 4);
+            check.scale(0.01, 0.01, 1.0);
+            accent.scale(0.0163265306122449, 0.01, 1.0);
+            Bukkit.getScheduler().runTask(this.plugin, () -> {
+                check.scale(0.44200000000000006, 0.44200000000000006, 1.0, 4);
+                accent.scale(0.0163265306122449, accentSy, 1.0, 4);
             });
-        } else if (selected) {
-            check.scale(CHECK_SCALE, CHECK_SCALE, 1);
-            accent.scale(ACCENT_SX, ACCENT_SY, 1);
+        } else if (selected && !wasShown) {
+            check.scale(0.44200000000000006, 0.44200000000000006, 1.0);
+            accent.scale(0.0163265306122449, accentSy, 1.0);
         }
     }
 
-    /** Текст, выровненный по левому краю: позиция виджета в .jmc — левая граница, сдвиг считается по ширине текста. */
-    private void setLeft(ScreenInstance si, String id, String text, String color, double scale) {
-        WidgetAPI w = w(si, id);
-        if (w == null) return;
-        int k = textWidth(text);
-        w.text(seg(text, color));
-        // Клиент рисует строку от (1 - k/2) до (1 + k/2) px относительно якоря.
-        w.translation((k / 2.0 - 1) * PX * scale, 0, 0);
+    private static void showCard(ScreenInstance si, String p, boolean wide, boolean show) {
+        for (String suffix : new String[]{"", "_icon", "_name", "_desc"}) {
+            DisplayLibMenu.set(si, p + suffix, w -> w.visible(show));
+        }
+        if (wide) {
+            DisplayLibMenu.set(si, p + "_icon2", w -> w.visible(show));
+        }
     }
 
-    private interface Op {
-        void apply(WidgetAPI w);
+    private void setText(ScreenInstance si, String id, List<RichText.Seg> segs, double scale, boolean centered) {
+        int k = DisplayLibMenu.textWidth(segs);
+        List<Map<String, Object>> parts = new ArrayList<>();
+        for (RichText.Seg s : segs) {
+            parts.addAll(DisplayLibMenu.seg(s.text(), s.color()));
+        }
+        this.update(si, id, "text", parts, WidgetAPI::text);
+        this.update(si, id, "x", (centered ? -1.0 : (double)k / 2.0 - 1.0) * 0.025 * scale, (w, x) -> w.translation(x.doubleValue(), 0.0, 0.0));
     }
 
     private static void set(ScreenInstance si, String id, Op op) {
         WidgetAPI w = w(si, id);
         if (w != null) op.apply(w);
+    }
+
+    private <V> void update(ScreenInstance si, String id, String property, V value, BiConsumer<WidgetAPI, V> op) {
+        WidgetAPI w = DisplayLibMenu.w(si, id);
+        if (w == null) {
+            return;
+        }
+        Object old = this.drawn.computeIfAbsent(si, s -> new HashMap<>()).put(id + "/" + property, value);
+        if (!value.equals(old)) {
+            op.accept(w, value);
+        }
     }
 
     private static List<Map<String, Object>> seg(String text, String color) {
@@ -252,14 +269,11 @@ public final class DisplayLibMenu implements Listener {
         return List.of(m);
     }
 
-    /** Спрайт для иконки NPC: предметы — item/..., блоки — block/..., голова игрока — бирка. */
     private static String[] sprite(Material m) {
         if (m == null || m == Material.PLAYER_HEAD || m.isAir()) return new String[]{"minecraft:items", "item/name_tag"};
         String key = m.name().toLowerCase(Locale.ROOT);
         return m.isBlock() ? new String[]{"minecraft:blocks", "block/" + key} : new String[]{"minecraft:items", "item/" + key};
     }
-
-    // ---------- Ширина текста (как у шрифта клиента и DisplayLib) ----------
 
     static int charWidth(int cp) {
         switch (cp) {
@@ -271,70 +285,92 @@ public final class DisplayLibMenu implements Listener {
         }
     }
 
-    static int textWidth(String s) {
+    static int textWidth(List<RichText.Seg> segs) {
         int w = 0;
-        for (int i = 0; i < s.length(); ) {
-            int cp = s.codePointAt(i);
-            w += charWidth(cp);
-            i += Character.charCount(cp);
+        for (RichText.Seg s : segs) {
+            w += DisplayLibMenu.textWidth(s.text());
         }
         return w;
     }
 
-    /** Обрезает текст многоточием, чтобы он поместился в maxBlocks при данном масштабе. */
-    static String fit(String s, double maxBlocks, double scale) {
-        int maxPx = (int) Math.floor(maxBlocks / (PX * scale));
-        if (textWidth(s) <= maxPx) return s;
-        int ell = charWidth('…');
-        StringBuilder b = new StringBuilder();
+    static int textWidth(String s) {
+        int cp;
         int w = 0;
-        for (int i = 0; i < s.length(); ) {
-            int cp = s.codePointAt(i);
-            int cw = charWidth(cp);
-            if (w + cw + ell > maxPx) break;
-            b.appendCodePoint(cp);
-            w += cw;
-            i += Character.charCount(cp);
+        for (int i = 0; i < s.length(); i += Character.charCount(cp)) {
+            cp = s.codePointAt(i);
+            w += DisplayLibMenu.charWidth(cp);
         }
-        return b.toString().trim() + "…";
+        return w;
     }
 
-    // ---------- Клики ----------
+    static List<RichText.Seg> fit(List<RichText.Seg> segs, double maxBlocks, double scale) {
+        int maxPx = (int)Math.floor(maxBlocks / (0.025 * scale));
+        if (DisplayLibMenu.textWidth(segs) <= maxPx) {
+            return segs;
+        }
+        int ell = DisplayLibMenu.charWidth(8230);
+        List<RichText.Seg> out = new ArrayList<>();
+        int w = 0;
+        for (RichText.Seg seg : segs) {
+            int cp;
+            String s = seg.text();
+            StringBuilder b = new StringBuilder();
+            for (int i = 0; i < s.length(); i += Character.charCount(cp)) {
+                cp = s.codePointAt(i);
+                int cw = DisplayLibMenu.charWidth(cp);
+                if (w + cw + ell > maxPx) {
+                    out.add(new RichText.Seg(b.toString().stripTrailing() + "…", seg.color()));
+                    return out;
+                }
+                b.appendCodePoint(cp);
+                w += cw;
+            }
+            out.add(seg);
+        }
+        return out;
+    }
 
     @EventHandler
     public void onClick(DisplayClickEvent e) {
-        if (!SCREEN.equals(e.getScreenId()) || e.getWidgetId() == null) return;
+        if (!SCREEN.equals(e.getScreenId()) || e.getWidgetId() == null) {
+            return;
+        }
         Player player = e.getPlayer();
-        State st = states.get(player.getUniqueId());
-        if (st == null) return;
+        State st = this.states.get(player.getUniqueId());
+        if (st == null) {
+            return;
+        }
         String id = e.getWidgetId();
-        if (id.startsWith("card_") && id.indexOf('_', 5) < 0) {
-            int idx = st.page * PER_PAGE + Integer.parseInt(id.substring(5));
-            if (idx >= st.npcIds.size()) return;
+        if ((id.startsWith("card_") || id.startsWith("wide_")) && id.indexOf(95, 5) < 0) {
+            int idx;
+            int n = Integer.parseInt(id.substring(5));
+            idx = id.startsWith("wide_") ? st.layout.hit(st.page, n, -1) : st.layout.hit(st.page, n / 2, n % 2);
+            if (idx < 0) {
+                return;
+            }
             String npcId = st.npcIds.get(idx);
             st.selected = npcId.equals(st.selected) ? null : npcId;
             player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, 0.5f, st.selected == null ? 0.8f : 1.6f);
-            render(player, st, true);
+            this.render(player, st, true);
             return;
         }
         switch (id) {
-            case "btn_prev":
-                if (st.page > 0) {
-                    st.page--;
-                    render(player, st, true);
-                }
+            case "btn_prev": {
+                if (st.page <= 0) break;
+                --st.page;
+                this.render(player, st, true);
                 break;
-            case "btn_next":
-                if ((st.page + 1) * PER_PAGE < st.npcIds.size()) {
-                    st.page++;
-                    render(player, st, true);
-                }
+            }
+            case "btn_next": {
+                if (st.page + 1 >= st.layout.pages()) break;
+                ++st.page;
+                this.render(player, st, true);
                 break;
-            case "btn_go":
-                go(player, st);
+            }
+            case "btn_go": {
+                this.go(player, st);
                 break;
-            default:
-                break;
+            }
         }
     }
 
@@ -366,5 +402,19 @@ public final class DisplayLibMenu implements Listener {
     @EventHandler
     public void onQuit(PlayerQuitEvent e) {
         states.remove(e.getPlayer().getUniqueId());
+    }
+
+    private static final class State {
+        final List<String> npcIds = new ArrayList<>();
+        MenuLayout layout;
+        int page;
+        String selected;
+
+        private State() {
+        }
+    }
+
+    private static interface Op {
+        public void apply(WidgetAPI widget);
     }
 }

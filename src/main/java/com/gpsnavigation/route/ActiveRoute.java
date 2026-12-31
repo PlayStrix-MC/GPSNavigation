@@ -12,6 +12,12 @@ import java.util.UUID;
 /** Активный маршрут игрока: ломаная линия от игрока через маркеры к NPC. */
 public final class ActiveRoute {
 
+    boolean ready;
+    boolean computing;
+    int calcSeq;
+    boolean signalLost;
+    boolean noExit;
+
     final UUID playerId;
     final String npcId;
     final String mapId;
@@ -119,5 +125,17 @@ public final class ActiveRoute {
             }
         }
         return new double[]{bestS, Math.sqrt(bestDist)};
+    }
+
+    public boolean hasNoExit() {
+        return this.noExit;
+    }
+
+    public boolean isSignalLost() {
+        return this.signalLost;
+    }
+
+    public boolean isReady() {
+        return this.ready;
     }
 }

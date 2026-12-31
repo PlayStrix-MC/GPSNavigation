@@ -1,5 +1,7 @@
 package com.gpsnavigation.data;
 
+import com.gpsnavigation.util.RichText;
+import java.util.Comparator;
 import com.gpsnavigation.model.GpsNpc;
 import org.bukkit.Material;
 import org.bukkit.configuration.ConfigurationSection;
@@ -43,6 +45,29 @@ public final class NpcManager extends DataStore {
         return list;
     }
 
+    public static final Comparator<GpsNpc> MENU_ORDER = Comparator.comparing((GpsNpc n) -> n.mapId())
+            .thenComparingInt(n -> n.order() == 0 ? Integer.MAX_VALUE : n.order())
+            .thenComparing(n -> RichText.plain(n.displayName()).toLowerCase(Locale.ROOT))
+            .thenComparing(GpsNpc::id);
+
+    public List<GpsNpc> menuList(String mapId) {
+        List<GpsNpc> list = this.ofMap(mapId);
+        list.sort(MENU_ORDER);
+        return list;
+    }
+
+    public int place(GpsNpc npc, int position) {
+        List<GpsNpc> list = this.menuList(npc.mapId());
+        list.remove(npc);
+        int index = Math.max(0, Math.min(position - 1, list.size()));
+        list.add(index, npc);
+        for (int i = 0; i < list.size(); ++i) {
+            list.get(i).order(i + 1);
+        }
+        this.markDirty();
+        return index + 1;
+    }
+
     public List<GpsNpc> linkedTo(UUID marker) {
         List<GpsNpc> list = new ArrayList<>();
         for (GpsNpc n : npcs.values()) {
@@ -74,6 +99,8 @@ public final class NpcManager extends DataStore {
                     s.getString("world", "world"), s.getDouble("x"), s.getDouble("y"), s.getDouble("z"),
                     s.getString("name", key));
             npc.description(s.getStringList("description"));
+            npc.order(s.getInt("order", 0));
+            npc.highlight(s.getBoolean("highlight", false));
             Material icon = Material.matchMaterial(s.getString("icon", "PLAYER_HEAD"));
             if (icon != null && icon.isItem()) npc.icon(icon);
             String linked = s.getString("linkedMarker");
@@ -102,6 +129,8 @@ public final class NpcManager extends DataStore {
             s.set("name", n.displayName());
             s.set("description", n.description());
             s.set("icon", n.icon().name());
+            if (n.order() > 0) s.set("order", n.order());
+            if (n.highlight()) s.set("highlight", true);
             s.set("map", n.mapId());
             s.set("world", n.world());
             s.set("x", n.x());

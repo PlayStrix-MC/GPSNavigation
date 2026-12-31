@@ -1,109 +1,67 @@
 package com.gpsnavigation.path;
 
-import com.gpsnavigation.data.RoadNetwork;
-import com.gpsnavigation.data.ZoneManager;
 import com.gpsnavigation.model.DeadZone;
 import com.gpsnavigation.model.RoadMarker;
-
+import java.util.Set;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
-import java.util.Set;
 import java.util.UUID;
-import java.util.function.ToDoubleFunction;
 
-/**
- * Единый A* от игрока до NPC.
- * <p>
- * Вершины графа:
- * <ul>
- *   <li>старт — позиция игрока;</li>
- *   <li>узлы обхода — вершины контуров мёртвых зон, отодвинутые наружу на 1.5 блока;</li>
- *   <li>маркеры дорог.</li>
- * </ul>
- * Рёбра:
- * <ul>
- *   <li>по бездорожью (только от старта и между узлами обхода, к маркеру или узлу обхода) — прямая,
- *       не пересекающая ни одну мёртвую зону; стоимость = длина × штраф бездорожья;</li>
- *   <li>по дороге (маркер → соседний маркер) — связь, не проходящая через мёртвую зону; стоимость = длина.</li>
- * </ul>
- * Если задан {@link Walker}, участок по бездорожью допускается, только если по нему можно пройти ногами
- * (без стен и обрывов), а выход на маркер — если дошли до его высоты.
- * Сойти с дороги обратно на бездорожье нельзя. Так A* одним поиском выбирает сторону обхода зоны,
- * точку входа на дорогу и путь по дороге — с наименьшей общей стоимостью.
- */
 public final class RoutePlanner {
-
     private static final double OFFSET = 1.5;
     private static final int MAX_CONTOUR_NODES = 800;
     private static final int FAR_CANDIDATES = 24;
-
-    /** Проход по прямой по рельефу: высота в конце пути или NaN, если пройти нельзя. */
-    public interface Walker {
-        double walk(double ax, double ay, double az, double bx, double bz);
-    }
-
-    /** Результат: точки бездорожья (без старта) и маркеры дороги по порядку. */
-    public static final class Result {
-        public final List<double[]> offroad;
-        public final List<RoadMarker> markers;
-
-        Result(List<double[]> offroad, List<RoadMarker> markers) {
-            this.offroad = offroad;
-            this.markers = markers;
-        }
-    }
-
-    private final RoadNetwork network;
-    private final ZoneManager zoneManager;
-    private final String mapId;
+    private final RoadGraph graph;
     private final String world;
+    private final List<DeadZone> allZones;
     private final List<DeadZone> zones;
     private final double sx;
     private final double sy;
     private final double sz;
     private final double penalty;
-    private final ToDoubleFunction<RoadMarker> directExtra;
-    private final Walker walker;
     private final double startY;
     private final List<double[]> contour = new ArrayList<>();
     private final List<RoadMarker> entries = new ArrayList<>();
 
-    /**
-     * @param directExtra множитель для прямого выхода от игрока к маркеру (например, 1.5, если маркер закрыт рельефом)
-     */
-    public RoutePlanner(RoadNetwork network, ZoneManager zones, String mapId, String world,
-                        double sx, double sy, double sz, double startRadius, double offroadPenalty,
-                        ToDoubleFunction<RoadMarker> directExtra, double startY, Walker walker) {
-        this.network = network;
-        this.zoneManager = zones;
-        this.mapId = mapId;
+    public RoutePlanner(RoadGraph graph, List<DeadZone> mapZones, String world, double sx, double sy, double sz, double startRadius, double offroadPenalty, double startY) {
+        this.graph = graph;
         this.world = world;
+        this.allZones = List.copyOf(mapZones);
         this.sx = sx;
         this.sy = sy;
         this.sz = sz;
         this.penalty = offroadPenalty;
-        this.directExtra = directExtra;
         this.startY = startY;
-        this.walker = walker;
         boolean inside = false;
-        List<DeadZone> all = zones.ofMap(mapId);
-        for (DeadZone z : all) {
-            if (z.contains(sx, sz)) inside = true;
+        for (DeadZone z : this.allZones) {
+            if (!z.contains(sx, sz)) continue;
+            inside = true;
         }
-        // Игрок уже внутри зоны — обход не строим, просто выводим к ближайшей дороге.
-        this.zones = inside ? List.of() : all;
-        for (DeadZone z : this.zones) addContour(z);
-        if (contour.size() > MAX_CONTOUR_NODES) contour.subList(MAX_CONTOUR_NODES, contour.size()).clear();
-        collectEntries(startRadius, all);
+        this.zones = inside ? List.of() : this.allZones;
+        for (DeadZone z : this.zones) {
+            this.addContour(z);
+        }
+        if (this.contour.size() > 800) {
+            this.contour.subList(800, this.contour.size()).clear();
+        }
+        this.collectEntries(startRadius);
     }
 
-    // ---------- Подготовка ----------
+    public List<RoadMarker> entries() {
+        return Collections.unmodifiableList(this.entries);
+    }
+
+    public List<double[]> contour() {
+        return Collections.unmodifiableList(this.contour);
+    }
 
     private void addContour(DeadZone z) {
         List<double[]> poly = z.polygon();
@@ -134,28 +92,42 @@ public final class RoutePlanner {
         }
     }
 
-    /** Маркеры, на которые можно выйти с бездорожья: рядом с игроком, рядом с узлами обхода и ближайшие на карте. */
-    private void collectEntries(double startRadius, List<DeadZone> allZones) {
+    private void collectEntries(double startRadius) {
         Set<RoadMarker> set = new LinkedHashSet<>();
-        for (RoadMarker m : network.nearby(world, sx, sy, sz, startRadius)) {
-            if (m.mapId().equals(mapId) && !blocked(m, allZones)) set.add(m);
+        for (RoadMarker m2 : this.graph.nearby(this.world, this.sx, this.sy, this.sz, startRadius)) {
+            if (this.blocked(m2)) continue;
+            set.add(m2);
         }
-        for (double[] c : contour) {
-            for (RoadMarker m : network.nearbyColumn(world, c[0], c[1], startRadius)) {
-                if (m.mapId().equals(mapId) && !blocked(m, allZones)) set.add(m);
+        for (double[] c : this.contour) {
+            for (RoadMarker m3 : this.graph.nearbyColumn(this.world, c[0], c[1], startRadius)) {
+                if (this.blocked(m3)) continue;
+                set.add(m3);
             }
         }
         List<RoadMarker> far = new ArrayList<>();
-        for (RoadMarker m : network.ofMap(mapId)) {
-            if (m.world().equals(world) && !blocked(m, allZones)) far.add(m);
+        for (RoadMarker m4 : this.graph.all()) {
+            if (!m4.world().equals(this.world) || this.blocked(m4)) continue;
+            far.add(m4);
         }
-        far.sort(java.util.Comparator.comparingDouble(m -> m.distanceSq(sx, sy, sz)));
-        set.addAll(far.subList(0, Math.min(FAR_CANDIDATES, far.size())));
-        entries.addAll(set);
+        far.sort(Comparator.comparingDouble(m -> m.distanceSq(this.sx, this.sy, this.sz)));
+        set.addAll(far.subList(0, Math.min(24, far.size())));
+        this.entries.addAll(set);
     }
 
-    private boolean blocked(RoadMarker m, List<DeadZone> allZones) {
-        return zoneManager.isBlocked(m, allZones);
+    public boolean blocked(RoadMarker m) {
+        for (DeadZone z : this.allZones) {
+            if (!z.contains(m.cx(), m.cz())) continue;
+            return true;
+        }
+        return false;
+    }
+
+    private boolean segmentBlocked(RoadMarker a, RoadMarker b) {
+        for (DeadZone z : this.allZones) {
+            if (!z.intersectsSegment(a.cx(), a.cz(), b.cx(), b.cz())) continue;
+            return true;
+        }
+        return false;
     }
 
     private boolean insideAny(double x, double z) {
@@ -172,103 +144,172 @@ public final class RoutePlanner {
         return true;
     }
 
-    // ---------- A* ----------
-
-    /*
-     * Ключи вершин: "S" — старт, "C<i>" — узел обхода, UUID маркера — маркер.
-     */
-    private static final class Node implements Comparable<Node> {
-        final String key;
-        final double f;
-
-        Node(String key, double f) {
-            this.key = key;
-            this.f = f;
-        }
-
-        @Override
-        public int compareTo(Node o) {
-            return Double.compare(f, o.f);
-        }
+    public boolean offroadForbidden(double x, double z) {
+        return this.insideAny(x, z);
     }
 
-    public Result find(RoadMarker goal) {
-        if (goal == null || !goal.mapId().equals(mapId)) return null;
-        List<DeadZone> allZones = zoneManager.ofMap(mapId);
-        if (zoneManager.isBlocked(goal, allZones)) return null;
+    public Roads roads(RoadMarker goal) {
+        Roads r = new Roads();
+        if (goal == null || !goal.mapId().equals(this.graph.mapId()) || this.blocked(goal)) {
+            return r;
+        }
+        record Item(RoadMarker marker, double cost) {
+        }
+        PriorityQueue<Item> open = new PriorityQueue<>((a, b) -> Double.compare(a.cost, b.cost));
+        r.distance.put(goal, 0.0);
+        open.add(new Item(goal, 0.0));
+        while (!open.isEmpty()) {
+            Item it = open.poll();
+            if (it.cost > r.distance.get(it.marker)) continue;
+            for (UUID id : it.marker.neighbors()) {
+                double c;
+                RoadMarker m = this.graph.get(id);
+                if (m == null || (c = it.cost + it.marker.distance(m)) >= r.distance.getOrDefault(m, Double.POSITIVE_INFINITY) || this.blocked(m) || this.segmentBlocked(it.marker, m)) continue;
+                r.distance.put(m, c);
+                r.next.put(m, it.marker);
+                open.add(new Item(m, c));
+            }
+        }
+        return r;
+    }
 
+    public List<Gap> gaps(RoadMarker goal) {
+        int i;
+        List<RoadMarker> all = new ArrayList<>();
+        for (RoadMarker m : this.graph.all()) {
+            if (!m.world().equals(this.world) || this.blocked(m)) continue;
+            all.add(m);
+        }
+        int n = all.size();
+        int at = all.indexOf(goal);
+        if (at < 0) {
+            return List.of();
+        }
+        double[] cost = new double[n];
+        int[] next = new int[n];
+        boolean[] done = new boolean[n];
+        Arrays.fill(cost, Double.POSITIVE_INFINITY);
+        Arrays.fill(next, -1);
+        cost[at] = 0.0;
+        for (int step = 0; step < n; ++step) {
+            int cur = -1;
+            for (int i2 = 0; i2 < n; ++i2) {
+                if (done[i2] || cur >= 0 && !(cost[i2] < cost[cur])) continue;
+                cur = i2;
+            }
+            done[cur] = true;
+            RoadMarker c = (RoadMarker)all.get(cur);
+            for (i = 0; i < n; ++i) {
+                if (done[i]) continue;
+                double d = c.distance((RoadMarker)all.get(i));
+                double total = cost[cur] + (this.linked(c, (RoadMarker)all.get(i)) ? d * 0.001 : d * d);
+                if (!(total < cost[i])) continue;
+                cost[i] = total;
+                next[i] = cur;
+            }
+        }
+        int best = -1;
+        double bestCost = Double.POSITIVE_INFINITY;
+        for (i = 0; i < n; ++i) {
+            double c = cost[i] + ((RoadMarker)all.get(i)).distanceSq(this.sx, this.sy, this.sz);
+            if (!(c < bestCost)) continue;
+            bestCost = c;
+            best = i;
+        }
+        List<Gap> out = new ArrayList<>();
+        int i3 = best;
+        while (next[i3] >= 0) {
+            RoadMarker b;
+            RoadMarker a = (RoadMarker)all.get(i3);
+            if (!this.linked(a, b = (RoadMarker)all.get(next[i3]))) {
+                out.add(new Gap(a, b));
+            }
+            i3 = next[i3];
+        }
+        return out;
+    }
+
+    private boolean linked(RoadMarker a, RoadMarker b) {
+        return a.neighbors().contains(b.uuid()) && !this.segmentBlocked(a, b);
+    }
+
+    public RoadMarker bestEntry(Roads roads, Map<RoadMarker, Double> walkCosts) {
+        RoadMarker best = null;
+        double bestCost = Double.POSITIVE_INFINITY;
+        for (Map.Entry<RoadMarker, Double> e : walkCosts.entrySet()) {
+            double c;
+            Double road = roads.distance.get(e.getKey());
+            if (road == null || !((c = e.getValue() * this.penalty + road) < bestCost)) continue;
+            bestCost = c;
+            best = e.getKey();
+        }
+        return best;
+    }
+
+    public Result find(RoadMarker goal, Walker walker) {
+        if (goal == null || !goal.mapId().equals(this.graph.mapId())) {
+            return null;
+        }
+        if (this.blocked(goal)) {
+            return null;
+        }
         Map<String, Double> g = new HashMap<>();
         Map<String, String> parent = new HashMap<>();
         Map<String, Double> nodeY = new HashMap<>();
         Set<String> closed = new HashSet<>();
         PriorityQueue<Node> open = new PriorityQueue<>();
         g.put("S", 0.0);
-        open.add(new Node("S", h(sx, sy, sz, goal)));
-
+        open.add(new Node("S", RoutePlanner.h(this.sx, this.sy, this.sz, goal)));
         while (!open.isEmpty()) {
-            Node node = open.poll();
+            Node node = (Node)open.poll();
             if (!closed.add(node.key)) continue;
-            double base = g.get(node.key);
-
+            double base = (Double)g.get(node.key);
             if (node.key.equals("S") || node.key.charAt(0) == 'C') {
-                double[] from = node.key.equals("S") ? new double[]{sx, sz} : contour.get(Integer.parseInt(node.key.substring(1)));
                 boolean isStart = node.key.equals("S");
-                double fromY = isStart ? startY : nodeY.getOrDefault(node.key, startY);
-                // Бездорожье → узлы обхода
-                for (int i = 0; i < contour.size(); i++) {
+                double[] from = isStart ? new double[]{sx, sz} : contour.get(Integer.parseInt(node.key.substring(1)));
+                double fromY = isStart ? this.startY : nodeY.getOrDefault(node.key, this.startY);
+                for (int i = 0; i < this.contour.size(); ++i) {
+                    double[] c;
+                    double d;
+                    double ng;
                     String k = "C" + i;
-                    if (closed.contains(k)) continue;
-                    double[] c = contour.get(i);
-                    double d = Math.hypot(c[0] - from[0], c[1] - from[1]);
-                    double ng = base + d * penalty;
-                    if (ng >= g.getOrDefault(k, Double.POSITIVE_INFINITY)) continue;
-                    if (!clear(from[0], from[1], c[0], c[1])) continue;
+                    if (closed.contains(k) || (ng = base + (d = Math.hypot((c = this.contour.get(i))[0] - from[0], c[1] - from[1])) * this.penalty) >= g.getOrDefault(k, Double.POSITIVE_INFINITY) || !this.clear(from[0], from[1], c[0], c[1])) continue;
                     double ey = fromY;
-                    if (walker != null) {
-                        ey = walker.walk(from[0], fromY, from[1], c[0], c[1]);
-                        if (Double.isNaN(ey)) continue;
-                    }
+                    if (walker != null && Double.isNaN(ey = walker.walk(from[0], fromY, from[1], c[0], c[1]))) continue;
                     nodeY.put(k, ey);
                     g.put(k, ng);
                     parent.put(k, node.key);
-                    open.add(new Node(k, ng + h(c[0], fromY, c[1], goal)));
+                    open.add(new Node(k, ng + RoutePlanner.h(c[0], ey, c[1], goal)));
                 }
-                // Бездорожье → выход на дорогу
-                for (RoadMarker m : entries) {
+                for (RoadMarker m : this.entries) {
+                    double ey;
                     String k = m.uuid().toString();
                     if (closed.contains(k)) continue;
-                    double dx = m.cx() - from[0], dz = m.cz() - from[1], dy = m.y() - fromY;
+                    double dx = m.cx() - from[0];
+                    double dz = m.cz() - from[1];
+                    double dy = (double)m.y() - fromY;
                     double d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-                    double extra = isStart ? directExtra.applyAsDouble(m) : 1.0;
-                    double ng = base + d * penalty * extra;
-                    if (ng >= g.getOrDefault(k, Double.POSITIVE_INFINITY)) continue;
-                    if (!clear(from[0], from[1], m.cx(), m.cz())) continue;
-                    if (walker != null) {
-                        double ey = walker.walk(from[0], fromY, from[1], m.cx(), m.cz());
-                        if (Double.isNaN(ey) || Math.abs(ey - m.y()) > 1.5) continue;
-                    }
+                    double ng = base + d * this.penalty;
+                    if (ng >= g.getOrDefault(k, Double.POSITIVE_INFINITY) || !this.clear(from[0], from[1], m.cx(), m.cz()) || walker != null && (Double.isNaN(ey = walker.walk(from[0], fromY, from[1], m.cx(), m.cz())) || Math.abs(ey - (double)m.y()) > 1.5)) continue;
                     g.put(k, ng);
                     parent.put(k, node.key);
                     open.add(new Node(k, ng + m.distance(goal)));
                 }
                 continue;
             }
-
-            RoadMarker current = network.get(UUID.fromString(node.key));
+            RoadMarker current = this.graph.get(UUID.fromString(node.key));
             if (current == null) continue;
-            if (current == goal) return build(node.key, parent);
+            if (current == goal) {
+                return this.build(node.key, parent);
+            }
             for (UUID nid : current.neighbors()) {
+                double ng;
+                RoadMarker next;
                 String k = nid.toString();
-                if (closed.contains(k)) continue;
-                RoadMarker next = network.get(nid);
-                if (next == null || !next.mapId().equals(mapId)) continue;
-                if (zoneManager.isBlocked(next, allZones) || zoneManager.segmentBlocked(current, next, allZones)) continue;
-                double ng = base + current.distance(next);
-                if (ng < g.getOrDefault(k, Double.POSITIVE_INFINITY)) {
-                    g.put(k, ng);
-                    parent.put(k, node.key);
-                    open.add(new Node(k, ng + next.distance(goal)));
-                }
+                if (closed.contains(k) || (next = this.graph.get(nid)) == null || this.blocked(next) || this.segmentBlocked(current, next) || !((ng = base + current.distance(next)) < g.getOrDefault(k, Double.POSITIVE_INFINITY))) continue;
+                g.put(k, ng);
+                parent.put(k, node.key);
+                open.add(new Node(k, ng + next.distance(goal)));
             }
         }
         return null;
@@ -281,15 +322,74 @@ public final class RoutePlanner {
 
     private Result build(String last, Map<String, String> parent) {
         List<String> keys = new ArrayList<>();
-        for (String k = last; k != null; k = parent.get(k)) keys.add(k);
+        String k = last;
+        while (k != null) {
+            keys.add(k);
+            k = parent.get(k);
+        }
         Collections.reverse(keys);
         List<double[]> offroad = new ArrayList<>();
         List<RoadMarker> markers = new ArrayList<>();
-        for (String k : keys) {
-            if (k.equals("S")) continue;
-            if (k.charAt(0) == 'C') offroad.add(contour.get(Integer.parseInt(k.substring(1))));
-            else markers.add(network.get(UUID.fromString(k)));
+        for (String k2 : keys) {
+            if (k2.equals("S")) continue;
+            if (k2.charAt(0) == 'C') {
+                offroad.add(this.contour.get(Integer.parseInt(k2.substring(1))));
+                continue;
+            }
+            markers.add(this.graph.get(UUID.fromString(k2)));
         }
         return new Result(offroad, markers);
+    }
+
+    public static final class Roads {
+        private final Map<RoadMarker, Double> distance = new HashMap<>();
+        private final Map<RoadMarker, RoadMarker> next = new HashMap<>();
+
+        public boolean reaches(RoadMarker m) {
+            return this.distance.containsKey(m);
+        }
+
+        public List<RoadMarker> from(RoadMarker m) {
+            List<RoadMarker> out = new ArrayList<>();
+            RoadMarker c = m;
+            while (c != null) {
+                out.add(c);
+                c = this.next.get(c);
+            }
+            return out;
+        }
+    }
+
+    public record Gap(RoadMarker from, RoadMarker to) {
+    }
+
+    private static final class Node
+    implements Comparable<Node> {
+        final String key;
+        final double f;
+
+        Node(String key, double f) {
+            this.key = key;
+            this.f = f;
+        }
+
+        @Override
+        public int compareTo(Node o) {
+            return Double.compare(this.f, o.f);
+        }
+    }
+
+    public static interface Walker {
+        public double walk(double ax, double ay, double az, double bx, double bz);
+    }
+
+    public static final class Result {
+        public final List<double[]> offroad;
+        public final List<RoadMarker> markers;
+
+        Result(List<double[]> offroad, List<RoadMarker> markers) {
+            this.offroad = offroad;
+            this.markers = markers;
+        }
     }
 }

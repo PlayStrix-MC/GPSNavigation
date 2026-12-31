@@ -1,20 +1,22 @@
-# GPSNavigation (Purpur / Paper 1.21.11)
+# GPSNavigation (Purpur / Paper 26.3)
 
 Плагин навигации к NPC по дорожной сети: логические маркеры, мёртвые зоны, A*, персональные указатели и GUI-путеводитель.
 
 ## Сборка
 
-Нужен JDK 21.
+Нужен JDK 25.
 
 ```
 ./gradlew build        # Windows: gradlew.bat build
 ```
 
-Готовый jar: `build/libs/GPSNavigation-<версия>.jar` (версия — `pluginVersion` в `gradle.properties`) → положить в `plugins/` сервера Purpur 1.21.11.
+Готовый jar: `build/libs/GPSNavigation-<версия>-26.3.jar` (версия — `pluginVersion` в `gradle.properties`) → положить в `plugins/` сервера Purpur 26.3.
 
 Зависимости (compileOnly):
-- `io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT` из `repo.papermc.io`;
+- `io.papermc.paper:paper-api:26.3.build.277-stable` из `repo.papermc.io`;
 - DisplayLib — положите его jar в папку `libs/` (в репозиторий не входит). На сервере DisplayLib необязателен: без него плагин работает с пакетными указателями и меню-инвентарём.
+- WorldGuard и WorldEdit нужны для компиляции поддержки флага `gps-signal`. Положите оба Bukkit JAR в `libs/`. На сервере без WorldGuard проверка флага отключена.
+
 Для офлайн-проверки компиляции можно подставить свой jar API: `gradlew build -PlocalApiJar=путь/к/api.jar`.
 
 ## Быстрый старт администратора
@@ -90,7 +92,7 @@
 ## Визуализация
 
 ### С DisplayLib (рекомендуется)
-Если на сервере установлен [DisplayLib](https://github.com/Pa-dej/DisplayLib/releases) (Paper 1.21.11), маршрут рисуется «тропой Ока Края»:
+Если на сервере установлен [DisplayLib](https://github.com/Pa-dej/DisplayLib/releases) (Paper 26.3), маршрут рисуется «тропой Ока Края»:
 - в узлах маршрута (каждые 3 блока, до 17 блоков вперёд) — светящееся зелёным Око Края, медленно вращается;
   узлы стоят невысоко над землёй и идут по рельефу (склоны, ступеньки), не уходя в блоки;
 - от каждого узла к следующему бежит поток зелёных искр — видно направление;

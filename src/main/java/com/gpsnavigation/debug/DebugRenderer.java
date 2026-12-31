@@ -172,7 +172,7 @@ public final class DebugRenderer {
                 String key = "n:" + n.id();
                 wantedLabels.add(key);
                 label(p, key, new Location(p.getWorld(), n.x(), n.y() + 2.4, n.z()),
-                        "<yellow>NPC " + Msg.esc(n.displayName()) + "\n" + (linked == null ? "<red>не привязан" : "<gray>→ " + linked.shortId()));
+                        "<yellow>NPC <white>" + Msg.name(n.displayName()) + "</white>\n" + (linked == null ? "<red>не привязан" : "<gray>→ " + linked.shortId()));
             }
         }
 
@@ -239,4 +239,24 @@ public final class DebugRenderer {
         }
     }
 
+    public void sweepLostLabels() {
+        Set<UUID> tracked = new HashSet<>();
+        for (Map<String, TextDisplay> own : this.labels.values()) {
+            for (TextDisplay t : own.values()) {
+                tracked.add(t.getUniqueId());
+            }
+        }
+        this.plugin.visuals().removeLostLabels(tracked);
+    }
+
+    public void onNpcRemoved(String npcId) {
+        String key = "n:" + npcId;
+        for (Map<String, TextDisplay> map : this.labels.values()) {
+            this.plugin.visuals().remove(map.remove(key));
+        }
+        for (Map<String, String> map : this.labelTexts.values()) {
+            map.remove(key);
+        }
+        this.sweepLostLabels();
+    }
 }

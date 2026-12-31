@@ -1,5 +1,7 @@
 package com.gpsnavigation.route;
 
+import java.util.UUID;
+import java.util.Set;
 import com.gpsnavigation.GPSNavigation;
 import com.gpsnavigation.Settings;
 import net.kyori.adventure.text.Component;
@@ -154,7 +156,7 @@ public final class VisualFactory {
     }
 
     public void remove(Entity e) {
-        if (e != null && e.isValid()) e.remove();
+        if (e != null && !e.isDead()) e.remove();
     }
 
     /** Удаляет возможные остатки визуальных сущностей во всех загруженных мирах. */
@@ -166,6 +168,18 @@ public final class VisualFactory {
                     e.remove();
                     removed++;
                 }
+            }
+        }
+        return removed;
+    }
+
+    public int removeLostLabels(Set<UUID> tracked) {
+        int removed = 0;
+        for (World w : Bukkit.getWorlds()) {
+            for (TextDisplay t : w.getEntitiesByClass(TextDisplay.class)) {
+                if (!this.isVisual(t) || tracked.contains(t.getUniqueId())) continue;
+                t.remove();
+                ++removed;
             }
         }
         return removed;
