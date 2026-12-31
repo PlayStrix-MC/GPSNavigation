@@ -1,6 +1,9 @@
 package com.gpsnavigation.route;
 
+import com.gpsnavigation.model.GpsNpc;
 import com.gpsnavigation.model.RoadMarker;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.util.Vector;
 
 import java.util.ArrayList;
@@ -19,7 +22,7 @@ public final class ActiveRoute {
     boolean noExit;
 
     final UUID playerId;
-    final String npcId;
+    final GpsNpc destination;
     final String mapId;
     final String world;
 
@@ -58,14 +61,16 @@ public final class ActiveRoute {
     boolean needsRecalc;
     boolean warnedWorld;
 
-    ActiveRoute(UUID playerId, String npcId, String mapId, String world) {
+    ActiveRoute(UUID playerId, GpsNpc destination) {
         this.playerId = playerId;
-        this.npcId = npcId;
-        this.mapId = mapId;
-        this.world = world;
+        this.destination = destination;
+        this.mapId = destination.mapId();
+        this.world = destination.world();
     }
 
-    public String npcId() { return npcId; }
+    public String npcId() { return destination.id(); }
+    public String destinationName() { return destination.displayName(); }
+    public Location destinationLocation() { return destination.location(Bukkit.getWorld(world)); }
     public String mapId() { return mapId; }
     public List<RoadMarker> markers() { return markers; }
     public double progress() { return progress; }

@@ -197,7 +197,7 @@ public final class RoadService {
         }
         UUID old = npc.linkedMarker();
         npc.linkedMarker(best == null ? null : best.uuid());
-        if (old == null ? best != null : !old.equals(npc.linkedMarker())) {
+        if (plugin.npcs().get(npc.id()) == npc && !java.util.Objects.equals(old, npc.linkedMarker())) {
             plugin.npcs().markDirty();
             plugin.requestSave();
         }

@@ -69,7 +69,7 @@ public final class RouteManager {
 
     public boolean isRouteTo(Player player, String npcId) {
         ActiveRoute r = routes.get(player.getUniqueId());
-        return r != null && r.npcId.equals(npcId);
+        return r != null && r.npcId().equals(npcId);
     }
 
     public int activeCount() {
@@ -77,8 +77,6 @@ public final class RouteManager {
     }
 
     public boolean start(Player player, GpsNpc npc) {
-        ActiveRoute route;
-        String error;
         TerrainMap map = this.plugin.maps().get(npc.mapId());
         if (map == null) {
             Msg.send(player, "<red>Карта NPC не найдена.");
@@ -96,15 +94,14 @@ public final class RouteManager {
             Msg.send(player, this.plugin.settings().signalTooFar);
             return false;
         }
-        ActiveRoute previous = this.routes.remove(player.getUniqueId());
-        if (previous != null) {
-            this.clearVisuals(previous);
-        }
-        if ((error = this.requestCompute(player, route = new ActiveRoute(player.getUniqueId(), npc.id(), npc.mapId(), npc.world()))) != null) {
+        ActiveRoute route = new ActiveRoute(player.getUniqueId(), npc);
+        String error = requestCompute(player, route);
+        if (error != null) {
             Msg.send(player, "<red>" + error);
             return false;
         }
-        this.routes.put(player.getUniqueId(), route);
+        ActiveRoute previous = routes.put(player.getUniqueId(), route);
+        if (previous != null) clearVisuals(previous);
         return true;
     }
 
@@ -132,7 +129,7 @@ public final class RouteManager {
     public void onNpcRemoved(GpsNpc npc) {
         for (UUID id : new ArrayList<>(routes.keySet())) {
             ActiveRoute r = routes.get(id);
-            if (r.npcId.equals(npc.id())) {
+            if (r.npcId().equals(npc.id())) {
                 stop(id, false);
                 Player p = Bukkit.getPlayer(id);
                 if (p != null) Msg.send(p, "<yellow>Цель маршрута удалена, GPS остановлен.");
@@ -179,10 +176,7 @@ public final class RouteManager {
     }
 
     private String requestCompute(Player player, ActiveRoute route) {
-        GpsNpc npc = this.plugin.npcs().get(route.npcId);
-        if (npc == null) {
-            return "NPC больше не существует.";
-        }
+        GpsNpc npc = route.destination;
         RoadMarker goal = this.plugin.network().get(npc.linkedMarker());
         if (goal == null || this.plugin.zones().isBlocked(goal)) {
             goal = this.plugin.roads().relinkNpc(npc);
@@ -340,8 +334,7 @@ public final class RouteManager {
         route.lastPosition = null;
         if (!route.ready) {
             route.ready = true;
-            GpsNpc npc = this.plugin.npcs().get(route.npcId);
-            String name = npc == null ? route.npcId : npc.displayName();
+            String name = route.destinationName();
             Msg.send(player, "<green>Маршрут к <white>" + Msg.name(name) + "</white> построен: <yellow>" + Math.round(route.totalLength() - route.startOffset) + " м</yellow>. <gray>Следуйте за указателями.");
         }
         this.tickRoute(player, route);
@@ -490,12 +483,7 @@ public final class RouteManager {
 
     private void tickRoute(Player player, ActiveRoute r) {
         Settings s = this.plugin.settings();
-        GpsNpc npc = this.plugin.npcs().get(r.npcId);
-        if (npc == null) {
-            this.stop(r.playerId, false);
-            Msg.send(player, "<yellow>Цель маршрута удалена, GPS остановлен.");
-            return;
-        }
+        GpsNpc npc = r.destination;
         if (!player.getWorld().getName().equals(r.world)) {
             this.clearVisuals(r);
             if (!r.warnedWorld) {
@@ -628,7 +616,8 @@ public final class RouteManager {
             stopNpcHighlight(player, r);
             return;
         }
-        Entity target = plugin.packets().isAvailable() ? findNpcEntity(npc, r) : null;
+        Entity target = plugin.packets().isAvailable() && plugin.npcs().get(npc.id()) == npc
+                ? findNpcEntity(npc, r) : null;
         DisplayLibVisuals dl = plugin.displayLib();
         if (dl != null && dl.ready()) {
             // DisplayLib: золотая спираль вокруг NPC всегда + свечение самой сущности, если она найдена.

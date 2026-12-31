@@ -1,5 +1,6 @@
 package com.gpsnavigation;
 
+import com.gpsnavigation.api.GpsNavigationApi;
 import java.util.logging.Level;
 import com.gpsnavigation.hook.WorldGuardSignal;
 import com.gpsnavigation.command.GpsCommand;
@@ -139,12 +140,15 @@ public final class GPSNavigation extends JavaPlugin {
         register("gpsmap", new MapCommand(this));
 
         startTasks();
+        getServer().getServicesManager().register(GpsNavigationApi.class, new GpsNavigationApi(this),
+                this, org.bukkit.plugin.ServicePriority.Normal);
         getLogger().info("GPSNavigation включён: карт " + maps.all().size() + ", маркеров " + network.all().size()
                 + ", точек зон " + zones.points().size() + ", NPC " + npcs.all().size());
     }
 
     @Override
     public void onDisable() {
+        getServer().getServicesManager().unregisterAll(this);
         stopTasks();
         if (routes != null) {
             routes.stopAll();

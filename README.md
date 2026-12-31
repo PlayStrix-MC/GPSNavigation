@@ -19,6 +19,37 @@
 
 Для офлайн-проверки компиляции можно подставить свой jar API: `gradlew build -PlocalApiJar=путь/к/api.jar`.
 
+## API для других плагинов
+
+Добавьте `depend: [GPSNavigation]` в `plugin.yml` своего плагина. Скопируйте собранный JAR в его папку `libs` и добавьте в `dependencies` Gradle Kotlin DSL строку `compileOnly(files("libs/GPSNavigation-1.9.0-26.3.jar"))`. Классы GPSNavigation в свой JAR не включайте.
+
+Пример запуска личного маршрута из обработчика задания в основном потоке Bukkit. Замените `city` на ID своей карты.
+
+```java
+import com.gpsnavigation.api.GpsNavigationApi;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.entity.Player;
+
+class QuestGps {
+    boolean navigate(Player player) {
+        GpsNavigationApi gps = Bukkit.getServicesManager().load(GpsNavigationApi.class);
+        if (gps == null) return false;
+        Location target = new Location(player.getWorld(), 120.5, 64, -35.5);
+        return gps.startRoute(player, "city", target, "Место встречи");
+    }
+}
+```
+
+Личная цель исчезает после остановки маршрута. Чтобы добавить общую точку в меню, один раз вызовите `gps.createPoint("quest_hub", "city", target, "Штаб")`. Метод вернёт `false` при занятом ID или некорректных данных. ID может содержать от 1 до 32 латинских букв, цифр, дефисов и подчёркиваний. Регистр не учитывается.
+
+- `gps.startRoute(player, "quest_hub")` запускает маршрут к сохранённой точке, включая созданные через `/gpsnpc`.
+- `gps.getDestination(player)` возвращает копию координат текущей цели или `null`, если маршрута нет.
+- `gps.stopRoute(player)` останавливает текущий маршрут игрока.
+- `gps.removePoint("quest_hub")` удаляет общую точку и останавливает маршруты к ней у всех игроков.
+
+Все вызовы выполняйте в основном потоке. Проверку прав игрока выполняет вызывающий плагин. Мир цели должен совпадать с миром карты. Сохранить точку можно и без дороги рядом, но для запуска нужен доступный маркер в радиусе привязки. Оба варианта `startRoute` возвращают `true`, когда GPS принял запрос и заменил прежний маршрут. Расчёт выполняется асинхронно, об отсутствии пути GPS сообщит игроку.
+
 ## Быстрый старт администратора
 
 1. `/gpsmap create town Город` — карта в текущем мире (автоматически выбирается для редактирования).
